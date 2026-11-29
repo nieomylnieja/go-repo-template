@@ -1,41 +1,41 @@
 {
   "lockfile_version": "1",
   "packages": {
-    "cspell@10.5.1": {
-      "last_modified": "2026-11-19T13:46:25Z",
-      "resolved": "github:NixOS/nixpkgs/19cfded70b91ca0981373973c5b1efffdd4d6647#cspell",
+    "cspell@10.5.2": {
+      "last_modified": "2026-11-28T20:25:06Z",
+      "resolved": "github:NixOS/nixpkgs/9de57ddbd4f8f6001f08020a2db0187e2e499888#cspell",
       "source": "devbox-search",
-      "version": "10.5.1",
+      "version": "10.5.2",
       "systems": {
         "aarch64-darwin": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/5wqqkpd3is0llsa7kh2pc106gmc5d96w-cspell-10.5.1",
+              "path": "/nix/store/c7n18akbl8bz2crvvamd2dsxbjrxhv6i-cspell-10.5.2",
               "default": true
             }
           ],
-          "store_path": "/nix/store/5wqqkpd3is0llsa7kh2pc106gmc5d96w-cspell-10.5.1"
+          "store_path": "/nix/store/c7n18akbl8bz2crvvamd2dsxbjrxhv6i-cspell-10.5.2"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/saj6s3f2p8yd7rpiwrd0rwlgmrykz8cd-cspell-10.5.1",
+              "path": "/nix/store/vgj4vdxyxnfddipfxpb5rarn4kgkl6v7-cspell-10.5.2",
               "default": true
             }
           ],
-          "store_path": "/nix/store/saj6s3f2p8yd7rpiwrd0rwlgmrykz8cd-cspell-10.5.1"
+          "store_path": "/nix/store/vgj4vdxyxnfddipfxpb5rarn4kgkl6v7-cspell-10.5.2"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/jws7i3yhqsn8v2zdgsmdsylxyqvc3y5r-cspell-10.5.1",
+              "path": "/nix/store/hspmx9dm4gkw7wqcav5kvmy1nwmbqwam-cspell-10.5.2",
               "default": true
             }
           ],
-          "store_path": "/nix/store/jws7i3yhqsn8v2zdgsmdsylxyqvc3y5r-cspell-10.5.1"
+          "store_path": "/nix/store/hspmx9dm4gkw7wqcav5kvmy1nwmbqwam-cspell-10.5.2"
         }
       }
     },
