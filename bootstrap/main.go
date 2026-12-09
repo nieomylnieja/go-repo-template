@@ -29,6 +29,9 @@ const (
 		"Paste the token to set " + releaseDrafterSecretName + ". Input is hidden."
 	resetHistoryTitle       = "Reset Git History and Push?"
 	resetHistoryDescription = "Replace the history of the current branch locally and on origin with one bootstrap commit."
+
+	copyProtectionsTitle       = "Copy GitHub Repository Protections?"
+	copyProtectionsDescription = "Copy rulesets and classic branch protection from the GitHub template using gh."
 )
 
 var (
@@ -46,6 +49,8 @@ type config struct {
 	goreleaserToken     string
 	releaseDrafterToken string
 	resetHistory        bool
+	copyProtections     bool
+	protectionsOnly     bool
 }
 
 type configPage struct {
@@ -66,12 +71,21 @@ func run() error {
 		return err
 	}
 
+	if cfg.protectionsOnly {
+		protections, err := prepareProtectionCopy(cfg.accountName, cfg.repoName)
+		if err != nil {
+			return err
+		}
+		return protections.apply()
+	}
+
 	fmt.Println("\n🚀 Bootstrapping project with the following configuration:")
 	fmt.Printf("  Account: %s\n", cfg.accountName)
 	fmt.Printf("  Repository: %s\n", cfg.repoName)
 	fmt.Printf("  Binary support: %v\n", cfg.includeBinary)
 	fmt.Printf("  Versioning support: %v\n", cfg.includeVersion)
 	fmt.Printf("  Secret setup: %v\n", cfg.setupSecrets)
+	fmt.Printf("  Copy GitHub repository protections: %v\n", cfg.copyProtections)
 	fmt.Printf("  Reset Git history and push: %v\n\n", cfg.resetHistory)
 
 	if err := bootstrap(cfg); err != nil {
@@ -85,6 +99,9 @@ func run() error {
 func loadConfig(in io.Reader, out io.Writer) (*config, error) {
 	if accountName := os.Getenv("BOOTSTRAP_ACCOUNT"); accountName != "" {
 		return loadConfigFromEnv(accountName)
+	}
+	if os.Getenv("BOOTSTRAP_COPY_PROTECTIONS") != "" {
+		return nil, errors.New("set BOOTSTRAP_ACCOUNT and BOOTSTRAP_REPO with BOOTSTRAP_COPY_PROTECTIONS")
 	}
 	f, err := os.Open("/dev/tty")
 	if err != nil {
@@ -106,6 +123,14 @@ func loadConfigFromEnv(accountName string) (*config, error) {
 	}
 	if err := validateName(repoName, "BOOTSTRAP_REPO"); err != nil {
 		return nil, err
+	}
+	protections := os.Getenv("BOOTSTRAP_COPY_PROTECTIONS")
+	switch protections {
+	case "only":
+		return &config{accountName: accountName, repoName: repoName, protectionsOnly: true}, nil
+	case "", "false", "true":
+	default:
+		return nil, errors.New("BOOTSTRAP_COPY_PROTECTIONS must be true, false, or only")
 	}
 	includeBinary := os.Getenv("BOOTSTRAP_NO_BINARY") != "true"
 	includeVersion := os.Getenv("BOOTSTRAP_NO_VERSIONING") != "true"
@@ -136,6 +161,7 @@ func loadConfigFromEnv(accountName string) (*config, error) {
 		setupSecrets:        setupSecrets,
 		goreleaserToken:     goreleaserToken,
 		releaseDrafterToken: releaseDrafterToken,
+		copyProtections:     protections == "true",
 	}, nil
 }
 
@@ -149,6 +175,7 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 	goReleaserTitle, goReleaserDescription := promptText("GoReleaser Token", goreleaserTokenDescription, accessible)
 	drafterTitle, drafterDescription := promptText("Release Drafter Token", releaseDrafterTokenDescription, accessible)
 	resetTitle, resetDescription := promptText(resetHistoryTitle, resetHistoryDescription, accessible)
+	protectionsTitle, protectionsDescription := promptText(copyProtectionsTitle, copyProtectionsDescription, accessible)
 
 	accountInput := huh.NewInput().
 		Title("GitHub Account Name").
@@ -204,6 +231,10 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 		Title(resetTitle).
 		Description(resetDescription).
 		Value(&cfg.resetHistory)
+	copyProtectionsConfirm := huh.NewConfirm().
+		Title(protectionsTitle).
+		Description(protectionsDescription).
+		Value(&cfg.copyProtections)
 
 	pages := []configPage{
 		{fields: []huh.Field{accountInput, repoInput}},
@@ -219,6 +250,7 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 			return !cfg.setupSecrets || !cfg.includeVersion
 		}},
 		{fields: []huh.Field{resetHistoryConfirm}},
+		{fields: []huh.Field{copyProtectionsConfirm}},
 	}
 	if err := runConfigForm(in, out, pages, accessible); err != nil {
 		return nil, fmt.Errorf("form error: %w", err)
@@ -380,18 +412,49 @@ func bootstrap(cfg *config) error {
 			return fmt.Errorf("cannot reset Git history: %w", err)
 		}
 	}
+	var protections protectionCopy
+	if cfg.copyProtections {
+		var err error
+		protections, err = prepareProtectionCopy(cfg.accountName, cfg.repoName)
+		if err != nil {
+			return err
+		}
+	}
 	if cfg.setupSecrets {
 		if err := setupReleaseSecrets(cfg); err != nil {
 			return fmt.Errorf("failed to set up release secrets: %w", err)
 		}
 	}
+	if cfg.copyProtections && reset == nil {
+		if err := protections.apply(); err != nil {
+			return err
+		}
+	}
+	if err := configureProject(cfg, reset != nil); err != nil {
+		return err
+	}
+	if reset == nil {
+		return nil
+	}
+	if err := reset.push(); err != nil {
+		return err
+	}
+	// New protections can block the bootstrap push, so apply them after it succeeds.
+	if cfg.copyProtections {
+		if err := protections.apply(); err != nil {
+			return fmt.Errorf("history reset succeeded, but protections are incomplete: %w", err)
+		}
+	}
+	return nil
+}
 
+func configureProject(cfg *config, stage bool) error {
 	if !cfg.includeBinary {
 		if err := removeBinarySupport(); err != nil {
 			return fmt.Errorf("failed to remove binary support: %w", err)
 		}
 	} else {
-		if err := renameCmd(cfg.repoName, reset != nil); err != nil {
+		if err := renameCmd(cfg.repoName, stage); err != nil {
 			return fmt.Errorf("failed to rename cmd directory: %w", err)
 		}
 	}
@@ -410,9 +473,6 @@ func bootstrap(cfg *config) error {
 		return fmt.Errorf("failed to cleanup: %w", err)
 	}
 
-	if reset != nil {
-		return reset.push()
-	}
 	return nil
 }
 

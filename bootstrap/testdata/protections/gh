@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "$1 $2 $3" == "api --hostname github.com" ]]
+shift 3
+
+case "$1" in
+graphql)
+	if [[ "$2" == "--method" ]]; then
+		cat >"$BOOTSTRAP_TEST_STATE/branch-request"
+		if [[ ! -f "$BOOTSTRAP_TEST_STATE/allow-branch-create" ]]; then
+			printf '%s\n' 'gh: branch protection creation failed (HTTP 422)' >&2
+			exit 1
+		fi
+		touch "$BOOTSTRAP_TEST_STATE/branch-created"
+	elif [[ " $* " == *" details=true "* ]]; then
+		cat "$BOOTSTRAP_TEST_FIXTURES/source.json"
+	elif [[ -f "$BOOTSTRAP_TEST_STATE/branch-created" ]]; then
+		printf '%s\n' '[{"data":{"repository":{"id":"destination-id","nameWithOwner":"test-account/test-repo",
+                "templateRepository":{"nameWithOwner":"template-owner/template-repo"},
+                "branchProtectionRules":{"nodes":[{"pattern":"releases/*"}]}}}}]'
+	else
+		printf '%s\n' '[{"data":{"repository":{"id":"destination-id","nameWithOwner":"test-account/test-repo",
+                "templateRepository":{"nameWithOwner":"template-owner/template-repo"},
+                "branchProtectionRules":{"nodes":[]}}}}]'
+	fi
+	;;
+'repos/template-owner/template-repo/rulesets?includes_parents=false&per_page=100')
+	printf '%s\n' '[[{"id":42,"name":"Release tags"}]]'
+	;;
+'repos/test-account/test-repo/rulesets?includes_parents=false&per_page=100')
+	if [[ -f "$BOOTSTRAP_TEST_STATE/ruleset-request" ]]; then
+		printf '%s\n' '[[{"id":43,"name":"Release tags"}]]'
+	else
+		printf '%s\n' '[[]]'
+	fi
+	;;
+'repos/template-owner/template-repo/rulesets/42?includes_parents=false')
+	printf '%s\n' '{"id":42,"source":"template-owner/template-repo","source_type":"Repository",
+            "name":"Release tags","target":"tag","enforcement":"active",
+            "bypass_actors":[{"actor_type":"RepositoryRole","actor_id":5,"bypass_mode":"always"}],
+            "conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},"rules":[{"type":"creation"}]}'
+	;;
+repos/test-account/test-repo/rulesets)
+	[[ "$*" == "repos/test-account/test-repo/rulesets --method POST --input -" ]]
+	[[ ! -f "$BOOTSTRAP_TEST_STATE/ruleset-request" ]]
+	if [[ -n "${BOOTSTRAP_TEST_ORIGINAL_HEAD:-}" ]]; then
+		head=$(git --git-dir="$BOOTSTRAP_TEST_REMOTE" rev-parse main)
+		[[ "$head" != "$BOOTSTRAP_TEST_ORIGINAL_HEAD" ]]
+	fi
+	cat >"$BOOTSTRAP_TEST_STATE/ruleset-request"
+	;;
+*)
+	printf 'unexpected endpoint %s\n' "$1" >&2
+	exit 1
+	;;
+esac

@@ -29,6 +29,24 @@ The CLI will guide you through an interactive form to configure your new project
 - **Reset Git History and Push?** Defaults to No. Choose Yes to replace the
   current branch locally and on `origin` with one bootstrap commit. Start with
   a clean checkout and set `origin` to the GitHub repository selected in the form.
+- **Copy GitHub Repository Protections?** Defaults to No. Choose Yes to copy
+  repository rulesets and classic branch protection from the source template.
+  If you reset history, bootstrap applies protections after the push.
+
+### GitHub repository protections
+
+Sign in to `gh` with access to the template's ruleset bypass lists and
+permission to create rules on the new repository. Bootstrap uses GitHub's
+template link to find the source. It skips existing rulesets with the same name
+and classic rules with the same branch pattern. GitHub must support the copied
+rules and referenced actors on the destination. Configure classic merge queues
+separately because GitHub's API omits that setting from classic rules.
+
+Set `BOOTSTRAP_COPY_PROTECTIONS=true` when you run bootstrap with
+`BOOTSTRAP_ACCOUNT` and `BOOTSTRAP_REPO` in the environment.
+To copy or retry protections after bootstrap finishes, run from a checkout
+of the template and set `BOOTSTRAP_COPY_PROTECTIONS=only`. Use the destination
+account and repository names in both cases.
 
 ## Devbox
 

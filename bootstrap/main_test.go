@@ -2,6 +2,7 @@ package main
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -115,6 +116,24 @@ func TestBootstrap_ResetHistory(t *testing.T) {
 		testGit(t, repo, "diff", "--no-index", "--", expected, published)
 	})
 
+	t.Run("copies protections after the bootstrap push", func(t *testing.T) {
+		state := setupProtectionCLI(t)
+		repo, remote := setupHistoryResetRepository(t)
+		t.Setenv("BOOTSTRAP_TEST_ORIGINAL_HEAD", testGit(t, remote, "rev-parse", "main"))
+		require.NoError(t, os.WriteFile(filepath.Join(state, "allow-branch-create"), nil, 0o600))
+		t.Chdir(filepath.Join(repo, "bootstrap"))
+
+		require.NoError(t, bootstrap(&config{
+			accountName:     testAccountName,
+			repoName:        testRepoName,
+			includeBinary:   true,
+			includeVersion:  true,
+			resetHistory:    true,
+			copyProtections: true,
+		}))
+		assert.FileExists(t, filepath.Join(state, "branch-created"))
+	})
+
 	t.Run("rejects a concurrent push", func(t *testing.T) {
 		repo, remote := setupHistoryResetRepository(t)
 		oldHead := testGit(t, repo, "rev-parse", "HEAD")
@@ -142,6 +161,53 @@ func TestBootstrap_ResetHistory(t *testing.T) {
 		assert.Equal(t, oldHead, testGit(t, remote, "rev-parse", "main"))
 		assert.Equal(t, "?? local.txt", testGit(t, repo, "status", "--porcelain", "--untracked-files=all"))
 	})
+}
+
+func TestBootstrap_CopyGitHubProtections(t *testing.T) {
+	project := t.TempDir()
+	copyProject(t, project)
+	state := setupProtectionCLI(t)
+	t.Setenv("BOOTSTRAP_SETUP_SECRETS", "false")
+
+	output, err := runBootstrap(t, project, testAccountName, testRepoName, "--copy-protections=invalid")
+	require.Error(t, err, "%s", output)
+	assert.Contains(t, output, "BOOTSTRAP_COPY_PROTECTIONS must be true, false, or only")
+	assert.DirExists(t, filepath.Join(project, "bootstrap"))
+	assert.NoFileExists(t, filepath.Join(state, "ruleset-request"))
+
+	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-protections=true")
+	require.Error(t, err, "%s", output)
+	assert.Contains(t, output, "branch protection creation failed (HTTP 422)")
+	assert.DirExists(t, filepath.Join(project, "bootstrap"))
+	assert.JSONEq(t, `{
+		"name":"Release tags","target":"tag","enforcement":"active",
+		"bypass_actors":[{"actor_type":"RepositoryRole","actor_id":5,"bypass_mode":"always"}],
+		"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},
+		"rules":[{"type":"creation"}]
+	}`, readFile(t, filepath.Join(state, "ruleset-request")))
+
+	require.NoError(t, os.WriteFile(filepath.Join(state, "allow-branch-create"), nil, 0o600))
+	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-protections=only")
+	require.NoError(t, err, "%s", output)
+	assert.DirExists(t, filepath.Join(project, "bootstrap"))
+	assert.Contains(t, output, "Skipped existing ruleset")
+	assert.FileExists(t, filepath.Join(state, "branch-created"))
+	var request struct {
+		Variables struct{ Input json.RawMessage }
+	}
+	require.NoError(t, json.Unmarshal([]byte(readFile(t, filepath.Join(state, "branch-request"))), &request))
+	assert.JSONEq(t, `{
+		"repositoryId":"destination-id","pattern":"releases/*",
+		"requiredApprovingReviewCount":1,"requiresApprovingReviews":true,"requiresStatusChecks":true,
+		"requiredStatusChecks":[{"context":"build","appId":"actions-app-id"},{"context":"lint","appId":"any"}],
+		"bypassForcePushActorIds":[],"bypassPullRequestActorIds":["release-app-id"],
+		"pushActorIds":[],"reviewDismissalActorIds":[]
+	}`, string(request.Variables.Input))
+
+	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-protections=true")
+	require.NoError(t, err, "%s", output)
+	assert.Contains(t, output, "Skipped existing branch protection")
+	assert.NoDirExists(t, filepath.Join(project, "bootstrap"))
 }
 
 func TestBootstrap_NoBinaryFlag(t *testing.T) {
@@ -289,6 +355,7 @@ func TestLoadConfigInteractive_BothEnabled(t *testing.T) {
 	assert.True(t, cfg.includeVersion)
 	assert.False(t, cfg.setupSecrets)
 	assert.False(t, cfg.resetHistory)
+	assert.False(t, cfg.copyProtections)
 }
 
 func TestLoadConfigInteractive_BinaryDisabled(t *testing.T) {
@@ -322,6 +389,7 @@ func TestLoadConfigInteractive_WhitespaceTrimmed(t *testing.T) {
 		AddConfirm("Include Versioning Support?", huhtest.ConfirmAffirm).
 		AddConfirm("Set GitHub Release Secrets?", huhtest.ConfirmNegative).
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
+		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -343,6 +411,7 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 		AddResponse("GoReleaser Token", "  goreleaser-token  ").
 		AddResponse("Release Drafter Token", "  release-drafter-token  ").
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmAffirm).
+		AddConfirm(copyProtectionsTitle, huhtest.ConfirmAffirm).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -352,6 +421,7 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 	assert.Equal(t, "goreleaser-token", cfg.goreleaserToken)
 	assert.Equal(t, "release-drafter-token", cfg.releaseDrafterToken)
 	assert.True(t, cfg.resetHistory)
+	assert.True(t, cfg.copyProtections)
 }
 
 func TestReleaseTokenDescriptions(t *testing.T) {
@@ -573,6 +643,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 			t.Setenv("BOOTSTRAP_SETUP_SECRETS", tt.setupSecrets)
 			t.Setenv("BOOTSTRAP_GORELEASER_TOKEN", tt.goreleaserToken)
 			t.Setenv("BOOTSTRAP_RELEASE_DRAFTER_TOKEN", tt.releaseDrafterToken)
+			t.Setenv("BOOTSTRAP_COPY_PROTECTIONS", "")
 
 			cfg, err := loadConfigFromEnv(tt.account)
 			if tt.wantErr {
@@ -956,8 +1027,13 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 	repoName := ""
 	noBinary := "false"
 	noVersioning := "false"
+	copyProtections := ""
 
 	for _, arg := range args {
+		if mode, ok := strings.CutPrefix(arg, "--copy-protections="); ok {
+			copyProtections = mode
+			continue
+		}
 		switch arg {
 		case "--no-binary":
 			noBinary = "true"
@@ -979,21 +1055,27 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 	cmd := exec.Command(bootstrapBin)
 	cmd.Dir = bootstrapDir // Run from bootstrap/ directory
 
-	// Only set environment variables if values are provided
-	// This allows testing the error case when required args are missing
-	env := os.Environ()
-	if accountName != "" || repoName != "" {
-		env = append(env,
-			"BOOTSTRAP_ACCOUNT="+accountName,
-			"BOOTSTRAP_REPO="+repoName,
-			"BOOTSTRAP_NO_BINARY="+noBinary,
-			"BOOTSTRAP_NO_VERSIONING="+noVersioning,
-		)
-	}
-	cmd.Env = env
+	cmd.Env = append(os.Environ(),
+		"BOOTSTRAP_ACCOUNT="+accountName,
+		"BOOTSTRAP_REPO="+repoName,
+		"BOOTSTRAP_NO_BINARY="+noBinary,
+		"BOOTSTRAP_NO_VERSIONING="+noVersioning,
+		"BOOTSTRAP_COPY_PROTECTIONS="+copyProtections,
+	)
 
 	output, err = cmd.CombinedOutput()
 	return string(output), err
+}
+
+func setupProtectionCLI(t *testing.T) string {
+	t.Helper()
+	state := t.TempDir()
+	fixtures, err := filepath.Abs("testdata/protections")
+	require.NoError(t, err)
+	t.Setenv("PATH", fixtures+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("BOOTSTRAP_TEST_STATE", state)
+	t.Setenv("BOOTSTRAP_TEST_FIXTURES", fixtures)
+	return state
 }
 
 func readFile(t *testing.T, path string) string {
@@ -1026,7 +1108,10 @@ func runLoadConfigInteractive(t *testing.T, includeBinary, includeVersion bool) 
 		responder = responder.AddConfirm("Set GitHub Release Secrets?", huhtest.ConfirmNegative)
 	}
 
-	stdin, stdout, cancel := responder.AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).Start(t, 30*time.Second)
+	stdin, stdout, cancel := responder.
+		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
+		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
+		Start(t, 30*time.Second)
 	defer cancel()
 
 	return loadConfigInteractive(stdin, stdout)
