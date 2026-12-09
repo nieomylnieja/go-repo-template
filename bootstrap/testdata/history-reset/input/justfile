@@ -1,0 +1,11 @@
+# Bootstrap the project from the template
+bootstrap:
+    cd bootstrap && go run .
+
+# Run bootstrap tests
+test-bootstrap:
+    cd bootstrap && go test -cover ./...
+
+# Run all unit tests
+test: test-bootstrap
+    go test ./...

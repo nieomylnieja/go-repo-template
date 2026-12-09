@@ -23,8 +23,9 @@ var expectedJustfileWithBinary string
 var expectedJustfileNoBinary string
 
 const (
-	testAccountName = "test-account"
-	testRepoName    = "test-repo"
+	testAccountName      = "test-account"
+	testRepoName         = "test-repo"
+	historyResetFixtures = "testdata/history-reset"
 )
 
 func TestBootstrap_DefaultBehavior(t *testing.T) {
@@ -100,64 +101,47 @@ func TestBootstrap_DefaultBehavior(t *testing.T) {
 }
 
 func TestBootstrap_ResetHistory(t *testing.T) {
-	tests := []struct {
-		name        string
-		advance     bool
-		dirty       bool
-		expectedErr string
-	}{
-		{name: "pushes bootstrap as a root commit"},
-		{name: "rejects a concurrent push", advance: true, expectedErr: "stale info"},
-		{name: "rejects a dirty checkout", dirty: true, expectedErr: "commit or stash local changes"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			repo, remote := setupHistoryResetRepository(t)
-			oldHead := testGit(t, repo, "rev-parse", "HEAD")
-			wantRemote := oldHead
-			if tt.advance {
-				wantRemote = testGit(t, remote, "commit-tree", "main^{tree}", "-p", "main", "-m", "New remote commit")
-				restoreCommandHooks(t)
-				runGitCommand = func(stdin, name string, args ...string) ([]byte, error) {
-					if args[0] == "push" {
-						testGit(t, remote, "update-ref", "refs/heads/main", wantRemote, oldHead)
-					}
-					return runExternalCommand(stdin, name, args...)
-				}
-			}
-			if tt.dirty {
-				require.NoError(t, os.WriteFile(filepath.Join(repo, "local.txt"), []byte("local work\n"), 0o600))
-			}
+	t.Run("pushes bootstrap as a root commit", func(t *testing.T) {
+		repo, remote := setupHistoryResetRepository(t)
+		require.NoError(t, runHistoryReset(t, repo))
 
-			t.Chdir(filepath.Join(repo, "bootstrap"))
-			err := bootstrap(&config{
-				accountName:   testAccountName,
-				repoName:      testRepoName,
-				includeBinary: true,
-				resetHistory:  true,
-			})
-			if tt.expectedErr != "" {
-				require.ErrorContains(t, err, tt.expectedErr)
-				assert.Equal(t, oldHead, testGit(t, repo, "rev-parse", "HEAD"))
-				assert.Equal(t, wantRemote, testGit(t, remote, "rev-parse", "main"))
-				if tt.dirty {
-					assert.DirExists(t, filepath.Join(repo, "bootstrap"))
-					assert.Contains(t, readFile(t, filepath.Join(repo, "go.mod")), "x-repo-name")
-				}
-				return
-			}
+		head := testGit(t, repo, "rev-parse", "HEAD")
+		assert.Equal(t, head, testGit(t, remote, "rev-list", "main"))
+		assert.Equal(t, "?? cmd/test-repo/local.env", testGit(t, repo, "status", "--porcelain"))
 
-			require.NoError(t, err)
-			head := testGit(t, repo, "rev-parse", "HEAD")
-			assert.Equal(t, head, testGit(t, remote, "rev-parse", "main"))
-			assert.Equal(t, head, testGit(t, repo, "rev-list", "HEAD"))
-			assert.Equal(t, "module github.com/test-account/test-repo", testGit(t, remote, "show", "main:go.mod"))
-			assert.Equal(t, "# test-repo\n\nTODO", testGit(t, remote, "show", "main:README.md"))
-			assert.Equal(t, "cmd/test-repo/main.go", testGit(t, remote, "ls-tree", "-r", "--name-only", "main", "cmd"))
-			assert.Empty(t, testGit(t, remote, "ls-tree", "main", "bootstrap"))
-			assert.Equal(t, "?? cmd/test-repo/local.env", testGit(t, repo, "status", "--porcelain"))
-		})
-	}
+		published := t.TempDir()
+		testGit(t, remote, "--work-tree", published, "restore", "--source=main", "--worktree", "--", ".")
+		expected := filepath.Join(findModuleRoot(t), historyResetFixtures, "expected")
+		testGit(t, repo, "diff", "--no-index", "--", expected, published)
+	})
+
+	t.Run("rejects a concurrent push", func(t *testing.T) {
+		repo, remote := setupHistoryResetRepository(t)
+		oldHead := testGit(t, repo, "rev-parse", "HEAD")
+		newRemoteHead := testGit(t, remote, "commit-tree", "main^{tree}", "-p", "main", "-m", "New remote commit")
+		restoreCommandHooks(t)
+		runGitCommand = func(stdin, name string, args ...string) ([]byte, error) {
+			if args[0] == "push" {
+				testGit(t, remote, "update-ref", "refs/heads/main", newRemoteHead, oldHead)
+			}
+			return runExternalCommand(stdin, name, args...)
+		}
+
+		require.ErrorContains(t, runHistoryReset(t, repo), "stale info")
+		assert.Equal(t, oldHead, testGit(t, repo, "rev-parse", "HEAD"))
+		assert.Equal(t, newRemoteHead, testGit(t, remote, "rev-parse", "main"))
+	})
+
+	t.Run("rejects a dirty checkout", func(t *testing.T) {
+		repo, remote := setupHistoryResetRepository(t)
+		oldHead := testGit(t, repo, "rev-parse", "HEAD")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "local.txt"), []byte("local work\n"), 0o600))
+
+		require.ErrorContains(t, runHistoryReset(t, repo), "commit or stash local changes")
+		assert.Equal(t, oldHead, testGit(t, repo, "rev-parse", "HEAD"))
+		assert.Equal(t, oldHead, testGit(t, remote, "rev-parse", "main"))
+		assert.Equal(t, "?? local.txt", testGit(t, repo, "status", "--porcelain", "--untracked-files=all"))
+	})
 }
 
 func TestBootstrap_NoBinaryFlag(t *testing.T) {
@@ -371,11 +355,8 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 }
 
 func TestReleaseTokenDescriptions(t *testing.T) {
-	assert.Contains(t, goreleaserTokenDescription, "Contents: Read and write")
-	assert.Contains(t, goreleaserTokenDescription, "GORELEASER_TOKEN")
-	assert.Contains(t, releaseDrafterTokenDescription, "Contents: Read and write")
-	assert.Contains(t, releaseDrafterTokenDescription, "Pull requests: Read-only")
-	assert.Contains(t, releaseDrafterTokenDescription, "RELEASE_DRAFTER_TOKEN")
+	want := readFile(t, "testdata/expected-release-token-descriptions")
+	assert.Equal(t, want, goreleaserTokenDescription+"\n\n"+releaseDrafterTokenDescription+"\n")
 }
 
 func TestReleaseSecretsDescription(t *testing.T) {
@@ -871,6 +852,17 @@ func getExpectedJustfile(t *testing.T, includeBinary bool) string {
 	return expectedJustfileNoBinary
 }
 
+func runHistoryReset(t *testing.T, repo string) error {
+	t.Helper()
+	t.Chdir(filepath.Join(repo, "bootstrap"))
+	return bootstrap(&config{
+		accountName:   testAccountName,
+		repoName:      testRepoName,
+		includeBinary: true,
+		resetHistory:  true,
+	})
+}
+
 func setupHistoryResetRepository(t *testing.T) (repo, remote string) {
 	t.Helper()
 	repo, remote = t.TempDir(), t.TempDir()
@@ -889,18 +881,9 @@ func setupHistoryResetRepository(t *testing.T) (repo, remote string) {
 	testGit(t, remote, "init", "--bare", "-b", "main")
 	testGit(t, remote, "config", "user.name", "Bootstrap Test")
 	testGit(t, remote, "config", "user.email", "test@example.com")
-	require.NoError(t, os.Mkdir(filepath.Join(repo, "bootstrap"), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "bootstrap", "fixture"), []byte("fixture\n"), 0o600))
-	goMod := []byte("module github.com/x-github-account-name/x-repo-name\n")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "go.mod"), goMod, 0o600))
-	justfile := readFile(t, filepath.Join(findModuleRoot(t), "..", "justfile"))
-	require.NoError(t, os.WriteFile(filepath.Join(repo, "justfile"), []byte(justfile), 0o600))
-	cmdDir := filepath.Join(repo, "cmd", "x-repo-name")
-	require.NoError(t, os.MkdirAll(cmdDir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(cmdDir, "main.go"), []byte("package main\n"), 0o600))
-	exclude := []byte("/cmd/x-repo-name/local.env\n")
-	require.NoError(t, os.WriteFile(filepath.Join(repo, ".git", "info", "exclude"), exclude, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(cmdDir, "local.env"), []byte("local settings\n"), 0o600))
+	fixtures := filepath.Join(findModuleRoot(t), historyResetFixtures)
+	require.NoError(t, os.CopyFS(repo, os.DirFS(filepath.Join(fixtures, "input"))))
+	testGit(t, repo, "config", "core.excludesFile", filepath.Join(fixtures, "exclude"))
 	testGit(t, repo, "add", ".")
 	testGit(t, repo, "commit", "-m", "Template")
 	testGit(t, repo, "commit", "--allow-empty", "-m", "Second commit")

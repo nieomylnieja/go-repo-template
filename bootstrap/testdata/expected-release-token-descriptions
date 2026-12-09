@@ -1,0 +1,8 @@
+Create a fine-grained personal access token for this repository.
+Contents: Read and write. Metadata: Read-only (automatic).
+Paste the token to set GORELEASER_TOKEN. Input is hidden.
+
+Create a fine-grained personal access token for this repository.
+Contents: Read and write. Pull requests: Read-only.
+Metadata: Read-only (automatic).
+Paste the token to set RELEASE_DRAFTER_TOKEN. Input is hidden.
