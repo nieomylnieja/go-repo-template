@@ -26,6 +26,9 @@ The CLI will guide you through an interactive form to configure your new project
 - **Set GitHub Release Secrets?**:
   Optionally store supplied personal access tokens as the required GitHub
   Actions release secrets with the GitHub CLI.
+- **Reset Git History and Push?** Defaults to No. Choose Yes to replace the
+  current branch locally and on `origin` with one bootstrap commit. Start with
+  a clean checkout and set `origin` to the GitHub repository selected in the form.
 
 ## Devbox
 
@@ -93,7 +96,7 @@ If you decide to keep release automation, you will need to set up
 `RELEASE_DRAFTER_TOKEN` secret.
 Use a dedicated fine-grained personal access token scoped to the generated
 repository with `Contents: read and write` and
-`Pull requests: read and write`.
+`Pull requests: read-only`.
 `Metadata: read-only` is included automatically.
 
 ## GitHub release secrets

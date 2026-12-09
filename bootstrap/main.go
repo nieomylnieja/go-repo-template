@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -18,10 +19,16 @@ const (
 	goreleaserSecretName     = "GORELEASER_TOKEN"
 	releaseDrafterSecretName = "RELEASE_DRAFTER_TOKEN"
 
-	goreleaserTokenDescription = "Personal access token for GoReleaser; creates GitHub Actions secret " +
-		goreleaserSecretName + "; input is hidden"
-	releaseDrafterTokenDescription = "Personal access token for Release Drafter; creates GitHub Actions secret " +
-		releaseDrafterSecretName + "; input is hidden"
+	releaseRepositoryScope     = "Create a fine-grained personal access token for this repository.\n"
+	goreleaserTokenDescription = releaseRepositoryScope +
+		"Contents: Read and write. Metadata: Read-only (automatic).\n" +
+		"Paste the token to set " + goreleaserSecretName + ". Input is hidden."
+	releaseDrafterTokenDescription = releaseRepositoryScope +
+		"Contents: Read and write. Pull requests: Read-only.\n" +
+		"Metadata: Read-only (automatic).\n" +
+		"Paste the token to set " + releaseDrafterSecretName + ". Input is hidden."
+	resetHistoryTitle       = "Reset Git History and Push?"
+	resetHistoryDescription = "Replace the history of the current branch locally and on origin with one bootstrap commit."
 )
 
 var (
@@ -38,6 +45,12 @@ type config struct {
 	setupSecrets        bool
 	goreleaserToken     string
 	releaseDrafterToken string
+	resetHistory        bool
+}
+
+type configPage struct {
+	fields []huh.Field
+	hidden func() bool
 }
 
 func main() {
@@ -58,13 +71,8 @@ func run() error {
 	fmt.Printf("  Repository: %s\n", cfg.repoName)
 	fmt.Printf("  Binary support: %v\n", cfg.includeBinary)
 	fmt.Printf("  Versioning support: %v\n", cfg.includeVersion)
-	fmt.Printf("  Secret setup: %v\n\n", cfg.setupSecrets)
-
-	if cfg.setupSecrets {
-		if err := setupReleaseSecrets(cfg); err != nil {
-			return fmt.Errorf("failed to setup release secrets: %w", err)
-		}
-	}
+	fmt.Printf("  Secret setup: %v\n", cfg.setupSecrets)
+	fmt.Printf("  Reset Git history and push: %v\n\n", cfg.resetHistory)
 
 	if err := bootstrap(cfg); err != nil {
 		return fmt.Errorf("bootstrap failed: %w", err)
@@ -137,6 +145,10 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 		cfg.accountName = accountName
 		cfg.repoName = repoName
 	}
+	accessible := os.Getenv("ACCESSIBLE") != ""
+	goReleaserTitle, goReleaserDescription := promptText("GoReleaser Token", goreleaserTokenDescription, accessible)
+	drafterTitle, drafterDescription := promptText("Release Drafter Token", releaseDrafterTokenDescription, accessible)
+	resetTitle, resetDescription := promptText(resetHistoryTitle, resetHistoryDescription, accessible)
 
 	accountInput := huh.NewInput().
 		Title("GitHub Account Name").
@@ -167,8 +179,8 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 		}, []any{&cfg.includeBinary, &cfg.includeVersion}).
 		Value(&cfg.setupSecrets)
 	goreleaserTokenInput := huh.NewInput().
-		Title("GoReleaser Token").
-		Description(goreleaserTokenDescription).
+		Title(goReleaserTitle).
+		Description(goReleaserDescription).
 		EchoMode(huh.EchoModePassword).
 		Value(&cfg.goreleaserToken).
 		Validate(func(s string) error {
@@ -178,8 +190,8 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 			return nil
 		})
 	releaseDrafterTokenInput := huh.NewInput().
-		Title("Release Drafter Token").
-		Description(releaseDrafterTokenDescription).
+		Title(drafterTitle).
+		Description(drafterDescription).
 		EchoMode(huh.EchoModePassword).
 		Value(&cfg.releaseDrafterToken).
 		Validate(func(s string) error {
@@ -188,25 +200,27 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 			}
 			return nil
 		})
+	resetHistoryConfirm := huh.NewConfirm().
+		Title(resetTitle).
+		Description(resetDescription).
+		Value(&cfg.resetHistory)
 
-	form := huh.NewForm(
-		huh.NewGroup(accountInput, repoInput),
-		huh.NewGroup(binaryConfirm),
-		huh.NewGroup(versionConfirm),
-		huh.NewGroup(setupSecretsConfirm).WithHideFunc(func() bool {
+	pages := []configPage{
+		{fields: []huh.Field{accountInput, repoInput}},
+		{fields: []huh.Field{binaryConfirm}},
+		{fields: []huh.Field{versionConfirm}},
+		{fields: []huh.Field{setupSecretsConfirm}, hidden: func() bool {
 			return !cfg.includeBinary && !cfg.includeVersion
-		}),
-		huh.NewGroup(goreleaserTokenInput).WithHideFunc(func() bool {
+		}},
+		{fields: []huh.Field{goreleaserTokenInput}, hidden: func() bool {
 			return !cfg.setupSecrets || !cfg.includeBinary
-		}),
-		huh.NewGroup(releaseDrafterTokenInput).WithHideFunc(func() bool {
+		}},
+		{fields: []huh.Field{releaseDrafterTokenInput}, hidden: func() bool {
 			return !cfg.setupSecrets || !cfg.includeVersion
-		}),
-	).
-		WithInput(in).
-		WithOutput(out).
-		WithAccessible(os.Getenv("ACCESSIBLE") != "")
-	if err := form.Run(); err != nil {
+		}},
+		{fields: []huh.Field{resetHistoryConfirm}},
+	}
+	if err := runConfigForm(in, out, pages, accessible); err != nil {
 		return nil, fmt.Errorf("form error: %w", err)
 	}
 	cfg.accountName = strings.TrimSpace(cfg.accountName)
@@ -219,6 +233,40 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 	}
 
 	return cfg, nil
+}
+
+func runConfigForm(in io.Reader, out io.Writer, pages []configPage, accessible bool) error {
+	groups := make([]*huh.Group, 0, len(pages))
+	for _, page := range pages {
+		if !accessible {
+			groups = append(groups, huh.NewGroup(page.fields...).WithHideFunc(page.hidden))
+			continue
+		}
+		// Huh's accessible form ignores group visibility and field errors.
+		if page.hidden != nil && page.hidden() {
+			continue
+		}
+		for _, field := range page.fields {
+			if err := field.RunAccessible(out, in); err != nil {
+				return err
+			}
+			if _, err := fmt.Fprintln(out); err != nil {
+				return fmt.Errorf("write form output: %w", err)
+			}
+		}
+	}
+	if accessible {
+		return nil
+	}
+	return huh.NewForm(groups...).WithInput(in).WithOutput(out).Run()
+}
+
+func promptText(title, description string, accessible bool) (displayTitle, displayDescription string) {
+	// Huh's accessible inputs and confirmations render only the title.
+	if accessible {
+		return description + "\n" + title, ""
+	}
+	return title, description
 }
 
 func releaseSecretsDescription(cfg *config) string {
@@ -324,12 +372,26 @@ func bootstrap(cfg *config) error {
 		}
 	}
 
+	var reset *historyReset
+	if cfg.resetHistory {
+		var err error
+		reset, err = prepareHistoryReset(cfg.accountName, cfg.repoName)
+		if err != nil {
+			return fmt.Errorf("cannot reset Git history: %w", err)
+		}
+	}
+	if cfg.setupSecrets {
+		if err := setupReleaseSecrets(cfg); err != nil {
+			return fmt.Errorf("failed to set up release secrets: %w", err)
+		}
+	}
+
 	if !cfg.includeBinary {
 		if err := removeBinarySupport(); err != nil {
 			return fmt.Errorf("failed to remove binary support: %w", err)
 		}
 	} else {
-		if err := renameCmd(cfg.repoName); err != nil {
+		if err := renameCmd(cfg.repoName, reset != nil); err != nil {
 			return fmt.Errorf("failed to rename cmd directory: %w", err)
 		}
 	}
@@ -348,6 +410,9 @@ func bootstrap(cfg *config) error {
 		return fmt.Errorf("failed to cleanup: %w", err)
 	}
 
+	if reset != nil {
+		return reset.push()
+	}
 	return nil
 }
 
@@ -394,7 +459,13 @@ func runExternalCommand(stdin, name string, args ...string) ([]byte, error) {
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
-	return cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	if err != nil {
+		return append(output, stderr.Bytes()...), err
+	}
+	return output, nil
 }
 
 func removeBinarySupport() error {
@@ -630,7 +701,7 @@ func removeReleaseNotesCheckJob(content string) (string, bool) {
 	return strings.TrimRight(strings.Join(newLines, "\n"), "\n") + "\n", true
 }
 
-func renameCmd(repoName string) error {
+func renameCmd(repoName string, stage bool) error {
 	// oldPath is hardcoded to match the template's placeholder directory.
 	// This must be kept in sync with the template structure.
 	oldPath := "cmd/x-repo-name"
@@ -649,8 +720,15 @@ func renameCmd(repoName string) error {
 	if err != nil {
 		return fmt.Errorf("failed to check %s: %w", oldPath, err)
 	}
+	if oldPath == newPath {
+		return nil
+	}
 
 	fmt.Printf("  Renaming %s to %s...\n", oldPath, newPath)
+	if stage {
+		_, err := gitOutput("mv", "--", oldPath, newPath)
+		return err
+	}
 	if err := os.Rename(oldPath, newPath); err != nil {
 		return fmt.Errorf("rename %s to %s: %w", oldPath, newPath, err)
 	}
