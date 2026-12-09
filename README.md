@@ -32,6 +32,9 @@ The CLI will guide you through an interactive form to configure your new project
 - **Copy GitHub Repository Protections?** Defaults to No. Choose Yes to copy
   repository rulesets and classic branch protection from the source template.
   If you reset history, bootstrap applies protections after the push.
+- **Copy GitHub Repository Settings?** Defaults to No. Choose Yes to copy
+  repository defaults, labels, topics, and Actions policies from the template.
+  If you reset history, bootstrap applies these settings after the push.
 
 ### GitHub repository protections
 
@@ -47,6 +50,34 @@ Set `BOOTSTRAP_COPY_PROTECTIONS=true` when you run bootstrap with
 To copy or retry protections after bootstrap finishes, run from a checkout
 of the template and set `BOOTSTRAP_COPY_PROTECTIONS=only`. Use the destination
 account and repository names in both cases.
+
+### GitHub repository settings
+
+Sign in to `gh` with administrative read access to the template's Actions
+policies. You also need permission to edit repository settings, Actions policies,
+and labels on the destination.
+Bootstrap uses GitHub's template link to find the source.
+
+- Copies merge methods and their default commit title and message formats.
+  It also copies auto-merge, pull request branch updates, deletion of merged
+  branches, web commit signoff, and who can open pull requests.
+  It copies feature toggles for issues, pull requests, projects, the wiki, and discussions.
+- Changes the default branch if the template's default branch exists on the
+  destination.
+- Adds missing labels and topics. For labels with matching names, it updates
+  the color and description. It keeps destination-only labels and topics.
+  If the combined topic list exceeds GitHub's limit, bootstrap reports an error.
+- Copies Actions permissions and the requirement to pin actions to a commit SHA.
+  For templates with Actions enabled, it also copies the selected actions
+  allowlist, workflow token permissions, and permission for workflows to approve
+  pull requests. It copies fork pull request policies when both repositories are
+  public or both are private. GitHub enforces organization policies on the destination.
+
+Set `BOOTSTRAP_COPY_SETTINGS=true` when you run bootstrap with `BOOTSTRAP_ACCOUNT`
+and `BOOTSTRAP_REPO` for the destination. To copy or retry settings after
+bootstrap finishes, run the CLI from a checkout of the template and set
+`BOOTSTRAP_COPY_SETTINGS=only`. You can enable both copy options in one run.
+An `only` value skips the local project setup.
 
 ## Devbox
 
@@ -142,10 +173,9 @@ gh secret set RELEASE_DRAFTER_TOKEN --repo <github-account-name>/<repo-name>
 In order for some automations to work, like
 [Release Drafter](https://github.com/release-drafter/release-drafter),
 we need a predefined set of labels.
-If you create a new repository from this template, the labels will be
-automatically transferred for you.
-However, if you want to use these automations in an existing repository,
-you'll need to create these labels.
+Use the [repository settings option](#github-repository-settings) in bootstrap
+to copy the template's labels. For a repository without a GitHub template link,
+create the labels separately.
 There's a convenience script for that,
 located [here](./bootstrap/add-labels.bash).
 Run the following:

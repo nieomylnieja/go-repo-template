@@ -4,6 +4,14 @@ set -euo pipefail
 [[ "$1 $2 $3" == "api --hostname github.com" ]]
 shift 3
 
+write_request() {
+	local file=$1 method=$2
+	shift 2
+	[[ "$*" == "--method $method --input -" ]]
+	[[ ! -f "$BOOTSTRAP_TEST_STATE/$file" ]]
+	cat >"$BOOTSTRAP_TEST_STATE/$file"
+}
+
 case "$1" in
 graphql)
 	if [[ "$2" == "--method" ]]; then
@@ -13,6 +21,9 @@ graphql)
 			exit 1
 		fi
 		touch "$BOOTSTRAP_TEST_STATE/branch-created"
+	elif [[ " $* " == *" id=destination-id "* ]]; then
+		[[ " $* " == *" ref=refs/heads/main "* ]]
+		printf '%s\n' '{"data":{"node":{"ref":{"id":"branch-id"}}}}'
 	elif [[ " $* " == *" details=true "* ]]; then
 		cat "$BOOTSTRAP_TEST_FIXTURES/source.json"
 	elif [[ -f "$BOOTSTRAP_TEST_STATE/branch-created" ]]; then
@@ -49,6 +60,108 @@ repos/test-account/test-repo/rulesets)
 		[[ "$head" != "$BOOTSTRAP_TEST_ORIGINAL_HEAD" ]]
 	fi
 	cat >"$BOOTSTRAP_TEST_STATE/ruleset-request"
+	;;
+repos/template-owner/template-repo)
+	printf '%s\n' '{"default_branch":"main","visibility":"public","private":false,"description":"Template repository",
+        "allow_merge_commit":false,"allow_squash_merge":true,"squash_merge_commit_title":"PR_TITLE",
+        "squash_merge_commit_message":"PR_BODY","has_issues":true,"has_wiki":false,"delete_branch_on_merge":false,
+        "has_pull_requests":true,"pull_request_creation_policy":"collaborators_only","topics":["go","shared"]}'
+	;;
+repos/test-account/test-repo)
+	topics='["project","shared"]'
+	if [[ -f "$BOOTSTRAP_TEST_STATE/topics-request" ]]; then
+		topics='["project","shared","go"]'
+	fi
+	if [[ "${2:-}" == "--method" ]]; then
+		write_request repository-request PATCH "${@:2}"
+	elif [[ -f "$BOOTSTRAP_TEST_STATE/repository-request" ]]; then
+		printf '{"default_branch":"main","visibility":"public","allow_merge_commit":false,"allow_squash_merge":true,
+            "squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"PR_BODY","has_issues":true,
+            "has_wiki":false,"delete_branch_on_merge":false,"has_pull_requests":true,
+			"pull_request_creation_policy":"collaborators_only","topics":%s}\n' "$topics"
+	else
+		printf '{"default_branch":"develop","visibility":"public","allow_merge_commit":true,"allow_squash_merge":false,
+            "squash_merge_commit_title":"COMMIT_OR_PR_TITLE","squash_merge_commit_message":"COMMIT_MESSAGES",
+            "has_issues":false,"has_wiki":true,"delete_branch_on_merge":true,"has_pull_requests":true,
+			"pull_request_creation_policy":"all","topics":%s}\n' "$topics"
+	fi
+	;;
+'repos/template-owner/template-repo/labels?per_page=100')
+	printf '%s\n' '[[{"name":"Needs Review","color":"000000","description":null}],[{"name":"new label","color":"ffffff","description":"New"}]]'
+	;;
+'repos/test-account/test-repo/labels?per_page=100')
+	shared='{"name":"needs review","color":"ff0011","description":"Old"}'
+	if [[ -f "$BOOTSTRAP_TEST_STATE/label-update" ]]; then
+		shared='{"name":"needs review","color":"000000","description":""}'
+	fi
+	created=''
+	if [[ -f "$BOOTSTRAP_TEST_STATE/label-create" ]]; then
+		created=',{"name":"new label","color":"ffffff","description":"New"}'
+	fi
+	printf '[[%s,{"name":"project-specific","color":"000000"}%s]]\n' "$shared" "$created"
+	;;
+repos/test-account/test-repo/labels/needs%20review)
+	write_request label-update PATCH "${@:2}"
+	;;
+repos/test-account/test-repo/labels)
+	write_request label-create POST "${@:2}"
+	;;
+repos/test-account/test-repo/topics)
+	write_request topics-request PUT "${@:2}"
+	;;
+repos/template-owner/template-repo/actions/permissions)
+	printf '%s\n' '{"enabled":true,"allowed_actions":"selected","sha_pinning_required":true}'
+	;;
+repos/test-account/test-repo/actions/permissions)
+	if [[ "${2:-}" == "--method" ]]; then
+		write_request actions-request PUT "${@:2}"
+	elif [[ -f "$BOOTSTRAP_TEST_STATE/actions-request" ]]; then
+		cat "$BOOTSTRAP_TEST_STATE/actions-request"
+	else
+		printf '%s\n' '{"enabled":true,"allowed_actions":"all","sha_pinning_required":false}'
+	fi
+	;;
+repos/template-owner/template-repo/actions/permissions/selected-actions)
+	printf '%s\n' '{"github_owned_allowed":true,"verified_allowed":false,"patterns_allowed":["actions/checkout@*"]}'
+	;;
+repos/test-account/test-repo/actions/permissions/selected-actions)
+	[[ -f "$BOOTSTRAP_TEST_STATE/actions-request" ]]
+	if [[ "${2:-}" == "--method" ]]; then
+		if [[ ! -f "$BOOTSTRAP_TEST_STATE/allowlist-attempt" ]]; then
+			cat >"$BOOTSTRAP_TEST_STATE/allowlist-attempt"
+			printf '%s\n' 'gh: Actions allowlist rejected (HTTP 422)' >&2
+			exit 1
+		fi
+		write_request allowlist-request PUT "${@:2}"
+	elif [[ -f "$BOOTSTRAP_TEST_STATE/allowlist-request" ]]; then
+		cat "$BOOTSTRAP_TEST_STATE/allowlist-request"
+	else
+		printf '%s\n' '{"github_owned_allowed":false,"verified_allowed":false,"patterns_allowed":[]}'
+	fi
+	;;
+repos/template-owner/template-repo/actions/permissions/workflow)
+	printf '%s\n' '{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}'
+	;;
+repos/test-account/test-repo/actions/permissions/workflow)
+	if [[ "${2:-}" == "--method" ]]; then
+		write_request workflow-request PUT "${@:2}"
+	elif [[ -f "$BOOTSTRAP_TEST_STATE/workflow-request" ]]; then
+		cat "$BOOTSTRAP_TEST_STATE/workflow-request"
+	else
+		printf '%s\n' '{"default_workflow_permissions":"write","can_approve_pull_request_reviews":true}'
+	fi
+	;;
+repos/template-owner/template-repo/actions/permissions/fork-pr-contributor-approval)
+	printf '%s\n' '{"approval_policy":"first_time_contributors"}'
+	;;
+repos/test-account/test-repo/actions/permissions/fork-pr-contributor-approval)
+	if [[ "${2:-}" == "--method" ]]; then
+		write_request fork-request PUT "${@:2}"
+	elif [[ -f "$BOOTSTRAP_TEST_STATE/fork-request" ]]; then
+		cat "$BOOTSTRAP_TEST_STATE/fork-request"
+	else
+		printf '%s\n' '{"approval_policy":"all_external_contributors"}'
+	fi
 	;;
 *)
 	printf 'unexpected endpoint %s\n' "$1" >&2

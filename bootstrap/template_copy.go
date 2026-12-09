@@ -10,13 +10,13 @@ import (
 	"strings"
 )
 
-const protectionRepositoryQuery = `
-query($owner: String!, $name: String!, $details: Boolean!, $endCursor: String) {
+const templateRepositoryQuery = `
+query($owner: String!, $name: String!, $protections: Boolean!, $details: Boolean!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     id
     nameWithOwner
     templateRepository { nameWithOwner }
-    branchProtectionRules(first: 50, after: $endCursor) {
+    branchProtectionRules(first: 50, after: $endCursor) @include(if: $protections) {
       pageInfo { hasNextPage endCursor }
       nodes {
         pattern
@@ -77,14 +77,15 @@ mutation($input: CreateBranchProtectionRuleInput!) {
 }
 `
 
-type protectionCopy struct {
+type templateCopy struct {
 	destination string
-	requests    []protectionRequest
+	requests    []githubWrite
 }
 
-type protectionRequest struct {
+type githubWrite struct {
 	label    string
 	endpoint string
+	method   string
 	body     []byte
 }
 
@@ -111,56 +112,59 @@ type rulesetDefinition struct {
 	Rules        json.RawMessage `json:"rules"`
 }
 
-func prepareProtectionCopy(owner, repo string) (protectionCopy, error) {
+func prepareTemplateCopy(cfg *config) (templateCopy, error) {
 	if _, err := findExecutable("gh"); err != nil {
-		return protectionCopy{}, fmt.Errorf("GitHub CLI (gh) is required to copy repository protections: %w", err)
+		return templateCopy{}, fmt.Errorf("GitHub CLI (gh) is required to copy template settings: %w", err)
 	}
-	destination, err := readProtectionRepository(owner, repo, false)
+	destination, err := readTemplateRepository(cfg.accountName, cfg.repoName, cfg.copyProtections, false)
 	if err != nil {
-		return protectionCopy{}, err
+		return templateCopy{}, err
 	}
 	if destination.TemplateRepository == nil {
-		return protectionCopy{}, fmt.Errorf("GitHub has no template repository for %s", destination.NameWithOwner)
+		return templateCopy{}, fmt.Errorf("GitHub has no template repository for %s", destination.NameWithOwner)
 	}
-	sourceOwner, sourceRepo := splitRepositoryName(destination.TemplateRepository.NameWithOwner)
+	sourceName := destination.TemplateRepository.NameWithOwner
+	sourceOwner, sourceRepo := splitRepositoryName(sourceName)
 	if sourceOwner == "" {
-		return protectionCopy{}, fmt.Errorf(
-			"invalid GitHub template repository %q",
-			destination.TemplateRepository.NameWithOwner,
-		)
+		return templateCopy{}, fmt.Errorf("invalid GitHub template repository %q", sourceName)
 	}
-	source, err := readProtectionRepository(sourceOwner, sourceRepo, true)
-	if err != nil {
-		return protectionCopy{}, err
+	fmt.Printf("  Copying GitHub template configuration from %s to %s\n", sourceName, destination.NameWithOwner)
+	plan := templateCopy{destination: destination.NameWithOwner}
+	if cfg.copySettings {
+		if err := plan.addRepositorySettings(sourceName, destination.ID); err != nil {
+			return templateCopy{}, err
+		}
 	}
-	fmt.Printf(
-		"  Copying GitHub repository protections from %s to %s\n",
-		source.NameWithOwner,
-		destination.NameWithOwner,
-	)
+	if !cfg.copyProtections {
+		return plan, nil
+	}
 
-	plan := protectionCopy{destination: destination.NameWithOwner}
+	source, err := readTemplateRepository(sourceOwner, sourceRepo, true, true)
+	if err != nil {
+		return templateCopy{}, err
+	}
 	if err := plan.addRulesets(source.NameWithOwner); err != nil {
-		return protectionCopy{}, err
+		return templateCopy{}, err
 	}
 	if err := plan.addBranchProtections(source, destination); err != nil {
-		return protectionCopy{}, err
+		return templateCopy{}, err
 	}
 	return plan, nil
 }
 
-func readProtectionRepository(owner, repo string, details bool) (*protectionRepository, error) {
+func readTemplateRepository(owner, repo string, protections, details bool) (*protectionRepository, error) {
 	var pages []struct {
 		Data struct{ Repository *protectionRepository }
 	}
-	err := protectionAPI(&pages, "", "graphql", "--paginate", "--slurp",
-		"-f", "query="+protectionRepositoryQuery,
+	err := githubAPI(&pages, "", "graphql", "--paginate", "--slurp",
+		"-f", "query="+templateRepositoryQuery,
 		"-f", "owner="+owner,
 		"-f", "name="+repo,
+		"-F", fmt.Sprintf("protections=%t", protections),
 		"-F", fmt.Sprintf("details=%t", details),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("read GitHub repository protections for %s/%s: %w", owner, repo, err)
+		return nil, fmt.Errorf("read GitHub repository %s/%s: %w", owner, repo, err)
 	}
 	var result *protectionRepository
 	for _, page := range pages {
@@ -182,14 +186,15 @@ func readProtectionRepository(owner, repo string, details bool) (*protectionRepo
 	return result, nil
 }
 
-func (plan *protectionCopy) addRulesets(source string) error {
-	sourceEndpoint := rulesetsEndpoint(source)
-	destinationEndpoint := rulesetsEndpoint(plan.destination)
-	sourceRulesets, err := listRepositoryRulesets(sourceEndpoint)
+func (plan *templateCopy) addRulesets(source string) error {
+	sourceEndpoint := repositoryAPIPath(source) + "/rulesets"
+	destinationEndpoint := repositoryAPIPath(plan.destination) + "/rulesets"
+	const query = "?includes_parents=false&per_page=100"
+	sourceRulesets, err := githubList[rulesetSummary](sourceEndpoint + query)
 	if err != nil || len(sourceRulesets) == 0 {
 		return err
 	}
-	destinationRulesets, err := listRepositoryRulesets(destinationEndpoint)
+	destinationRulesets, err := githubList[rulesetSummary](destinationEndpoint + query)
 	if err != nil {
 		return err
 	}
@@ -205,13 +210,13 @@ func (plan *protectionCopy) addRulesets(source string) error {
 		}
 		var definition rulesetDefinition
 		endpoint := fmt.Sprintf("%s/%d?includes_parents=false", sourceEndpoint, ruleset.ID)
-		if err := protectionAPI(&definition, "", endpoint); err != nil {
+		if err := githubAPI(&definition, "", endpoint); err != nil {
 			return fmt.Errorf("read %s: %w", label, err)
 		}
 		if len(definition.BypassActors) == 0 {
 			return fmt.Errorf("read %s: GitHub requires write access to show its bypass list", label)
 		}
-		if err := plan.add(label, destinationEndpoint, definition); err != nil {
+		if err := plan.add("POST", label, destinationEndpoint, definition); err != nil {
 			return err
 		}
 		existing[strings.ToLower(ruleset.Name)] = true
@@ -219,30 +224,20 @@ func (plan *protectionCopy) addRulesets(source string) error {
 	return nil
 }
 
-func rulesetsEndpoint(repository string) string {
+func repositoryAPIPath(repository string) string {
 	owner, repo := splitRepositoryName(repository)
-	return "repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/rulesets"
+	return "repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 }
 
-func listRepositoryRulesets(endpoint string) ([]rulesetSummary, error) {
-	var pages [][]rulesetSummary
-	if err := protectionAPI(
-		&pages,
-		"",
-		endpoint+"?includes_parents=false&per_page=100",
-		"--paginate",
-		"--slurp",
-	); err != nil {
+func githubList[T any](endpoint string) ([]T, error) {
+	var pages [][]T
+	if err := githubAPI(&pages, "", endpoint, "--paginate", "--slurp"); err != nil {
 		return nil, fmt.Errorf("list %s: %w", endpoint, err)
 	}
-	var rulesets []rulesetSummary
-	for _, page := range pages {
-		rulesets = append(rulesets, page...)
-	}
-	return rulesets, nil
+	return slices.Concat(pages...), nil
 }
 
-func (plan *protectionCopy) addBranchProtections(source, destination *protectionRepository) error {
+func (plan *templateCopy) addBranchProtections(source, destination *protectionRepository) error {
 	existing := make(map[string]bool, len(destination.BranchProtections.Nodes))
 	for _, rule := range destination.BranchProtections.Nodes {
 		existing[string(rule["pattern"])] = true
@@ -267,7 +262,7 @@ func (plan *protectionCopy) addBranchProtections(source, destination *protection
 			Query     string         `json:"query"`
 			Variables map[string]any `json:"variables"`
 		}{createBranchProtectionMutation, map[string]any{"input": rule}}
-		if err := plan.add(label, "graphql", request); err != nil {
+		if err := plan.add("POST", label, "graphql", request); err != nil {
 			return err
 		}
 		existing[pattern] = true
@@ -324,37 +319,44 @@ func prepareBranchProtection(rule map[string]json.RawMessage, destinationID stri
 	return nil
 }
 
-func (plan *protectionCopy) add(label, endpoint string, payload any) error {
+func (plan *templateCopy) add(method, label, endpoint string, payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode %s: %w", label, err)
 	}
-	plan.requests = append(plan.requests, protectionRequest{label: label, endpoint: endpoint, body: body})
+	plan.requests = append(plan.requests, githubWrite{method: method, label: label, endpoint: endpoint, body: body})
 	return nil
 }
 
-func (plan protectionCopy) apply() error {
+func (plan templateCopy) apply() error {
+	if plan.destination == "" {
+		return nil
+	}
 	for _, request := range plan.requests {
-		if err := protectionAPI(
+		verb, pastTense := "update", "Updated"
+		if request.method == "POST" {
+			verb, pastTense = "create", "Created"
+		}
+		if err := githubAPI(
 			nil,
 			string(request.body),
 			request.endpoint,
 			"--method",
-			"POST",
+			request.method,
 			"--input",
 			"-",
 		); err != nil {
-			return fmt.Errorf("create %s in %s: %w", request.label, plan.destination, err)
+			return fmt.Errorf("%s %s in %s: %w", verb, request.label, plan.destination, err)
 		}
-		fmt.Printf("  Created %s\n", request.label)
+		fmt.Printf("  %s %s\n", pastTense, request.label)
 	}
 	if len(plan.requests) == 0 {
-		fmt.Println("  No GitHub repository protections to create")
+		fmt.Println("  No GitHub template configuration to apply")
 	}
 	return nil
 }
 
-func protectionAPI(result any, stdin string, args ...string) error {
+func githubAPI(result any, stdin string, args ...string) error {
 	args = append([]string{"api", "--hostname", "github.com"}, args...)
 	output, err := runGitHubCommand(stdin, "gh", args...)
 	if err != nil {

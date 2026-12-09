@@ -210,6 +210,54 @@ func TestBootstrap_CopyGitHubProtections(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(project, "bootstrap"))
 }
 
+func TestBootstrap_CopyGitHubSettings(t *testing.T) {
+	project := t.TempDir()
+	copyProject(t, project)
+	state := setupProtectionCLI(t)
+	t.Setenv("BOOTSTRAP_SETUP_SECRETS", "false")
+
+	output, err := runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
+	require.Error(t, err, "%s", output)
+	assert.Contains(t, output, "Actions allowlist rejected (HTTP 422)")
+	assert.DirExists(t, filepath.Join(project, "bootstrap"))
+	assert.FileExists(t, filepath.Join(state, "actions-request"))
+	assert.NoFileExists(t, filepath.Join(state, "workflow-request"))
+
+	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
+	require.NoError(t, err, "%s", output)
+	assert.DirExists(t, filepath.Join(project, "bootstrap"))
+	assert.NoFileExists(t, filepath.Join(state, "ruleset-request"))
+	assert.JSONEq(t, `{
+		"default_branch":"main","allow_merge_commit":false,"allow_squash_merge":true,
+		"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"PR_BODY",
+		"pull_request_creation_policy":"collaborators_only",
+		"has_issues":true,"has_wiki":false,"delete_branch_on_merge":false
+	}`, readFile(t, filepath.Join(state, "repository-request")))
+	assert.JSONEq(t, `{"color":"000000","description":""}`, readFile(t, filepath.Join(state, "label-update")))
+	assert.JSONEq(t, `{"name":"new label","color":"ffffff","description":"New"}`,
+		readFile(t, filepath.Join(state, "label-create")))
+	assert.JSONEq(t, `{"names":["project","shared","go"]}`, readFile(t, filepath.Join(state, "topics-request")))
+	assert.JSONEq(t, `{"enabled":true,"allowed_actions":"selected","sha_pinning_required":true}`,
+		readFile(t, filepath.Join(state, "actions-request")))
+	assert.JSONEq(t, `{"github_owned_allowed":true,"verified_allowed":false,"patterns_allowed":["actions/checkout@*"]}`,
+		readFile(t, filepath.Join(state, "allowlist-request")))
+	assert.JSONEq(t, `{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}`,
+		readFile(t, filepath.Join(state, "workflow-request")))
+	assert.JSONEq(t, `{"approval_policy":"first_time_contributors"}`, readFile(t, filepath.Join(state, "fork-request")))
+
+	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
+	require.NoError(t, err, "%s", output)
+	assert.Contains(t, output, "No GitHub template configuration to apply")
+}
+
+func TestCopyGitHubSettings_TooManyTopics(t *testing.T) {
+	var plan templateCopy
+	const existing = `["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t"]`
+	err := plan.addTopics("repos/test-account/test-repo", json.RawMessage(`["go"]`), json.RawMessage(existing))
+	require.ErrorContains(t, err, "GitHub's limit of 20 topics")
+	assert.Empty(t, plan.requests)
+}
+
 func TestBootstrap_NoBinaryFlag(t *testing.T) {
 	tmpDir := t.TempDir()
 	copyProject(t, tmpDir)
@@ -356,6 +404,7 @@ func TestLoadConfigInteractive_BothEnabled(t *testing.T) {
 	assert.False(t, cfg.setupSecrets)
 	assert.False(t, cfg.resetHistory)
 	assert.False(t, cfg.copyProtections)
+	assert.False(t, cfg.copySettings)
 }
 
 func TestLoadConfigInteractive_BinaryDisabled(t *testing.T) {
@@ -390,6 +439,7 @@ func TestLoadConfigInteractive_WhitespaceTrimmed(t *testing.T) {
 		AddConfirm("Set GitHub Release Secrets?", huhtest.ConfirmNegative).
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
 		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
+		AddConfirm(copySettingsTitle, huhtest.ConfirmNegative).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -412,6 +462,7 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 		AddResponse("Release Drafter Token", "  release-drafter-token  ").
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmAffirm).
 		AddConfirm(copyProtectionsTitle, huhtest.ConfirmAffirm).
+		AddConfirm(copySettingsTitle, huhtest.ConfirmAffirm).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -422,6 +473,7 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 	assert.Equal(t, "release-drafter-token", cfg.releaseDrafterToken)
 	assert.True(t, cfg.resetHistory)
 	assert.True(t, cfg.copyProtections)
+	assert.True(t, cfg.copySettings)
 }
 
 func TestReleaseTokenDescriptions(t *testing.T) {
@@ -475,6 +527,7 @@ func TestLoadConfigInteractive_SkipsSecretsPromptWithoutReleaseFeatures(t *testi
 }
 
 func TestLoadConfigFromEnv(t *testing.T) {
+	t.Setenv(copySettingsEnv, "")
 	tests := []struct {
 		name                    string
 		account                 string
@@ -1028,10 +1081,15 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 	noBinary := "false"
 	noVersioning := "false"
 	copyProtections := ""
+	copySettings := ""
 
 	for _, arg := range args {
 		if mode, ok := strings.CutPrefix(arg, "--copy-protections="); ok {
 			copyProtections = mode
+			continue
+		}
+		if mode, ok := strings.CutPrefix(arg, "--copy-settings="); ok {
+			copySettings = mode
 			continue
 		}
 		switch arg {
@@ -1061,6 +1119,7 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 		"BOOTSTRAP_NO_BINARY="+noBinary,
 		"BOOTSTRAP_NO_VERSIONING="+noVersioning,
 		"BOOTSTRAP_COPY_PROTECTIONS="+copyProtections,
+		"BOOTSTRAP_COPY_SETTINGS="+copySettings,
 	)
 
 	output, err = cmd.CombinedOutput()
@@ -1111,6 +1170,7 @@ func runLoadConfigInteractive(t *testing.T, includeBinary, includeVersion bool) 
 	stdin, stdout, cancel := responder.
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
 		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
+		AddConfirm(copySettingsTitle, huhtest.ConfirmNegative).
 		Start(t, 30*time.Second)
 	defer cancel()
 
