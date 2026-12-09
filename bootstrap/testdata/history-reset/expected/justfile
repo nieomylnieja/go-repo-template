@@ -1,0 +1,3 @@
+# Run all unit tests
+test:
+    go test ./...

@@ -23,8 +23,9 @@ var expectedJustfileWithBinary string
 var expectedJustfileNoBinary string
 
 const (
-	testAccountName = "test-account"
-	testRepoName    = "test-repo"
+	testAccountName      = "test-account"
+	testRepoName         = "test-repo"
+	historyResetFixtures = "testdata/history-reset"
 )
 
 func TestBootstrap_DefaultBehavior(t *testing.T) {
@@ -96,6 +97,50 @@ func TestBootstrap_DefaultBehavior(t *testing.T) {
 		actualJustfile := readFile(t, filepath.Join(tmpDir, "justfile"))
 		expectedJustfile := getExpectedJustfile(t, true)
 		assert.Equal(t, expectedJustfile, actualJustfile, "justfile content differs from expected")
+	})
+}
+
+func TestBootstrap_ResetHistory(t *testing.T) {
+	t.Run("pushes bootstrap as a root commit", func(t *testing.T) {
+		repo, remote := setupHistoryResetRepository(t)
+		require.NoError(t, runHistoryReset(t, repo))
+
+		head := testGit(t, repo, "rev-parse", "HEAD")
+		assert.Equal(t, head, testGit(t, remote, "rev-list", "main"))
+		assert.Equal(t, "?? cmd/test-repo/local.env", testGit(t, repo, "status", "--porcelain"))
+
+		published := t.TempDir()
+		testGit(t, remote, "--work-tree", published, "restore", "--source=main", "--worktree", "--", ".")
+		expected := filepath.Join(findModuleRoot(t), historyResetFixtures, "expected")
+		testGit(t, repo, "diff", "--no-index", "--", expected, published)
+	})
+
+	t.Run("rejects a concurrent push", func(t *testing.T) {
+		repo, remote := setupHistoryResetRepository(t)
+		oldHead := testGit(t, repo, "rev-parse", "HEAD")
+		newRemoteHead := testGit(t, remote, "commit-tree", "main^{tree}", "-p", "main", "-m", "New remote commit")
+		restoreCommandHooks(t)
+		runGitCommand = func(stdin, name string, args ...string) ([]byte, error) {
+			if args[0] == "push" {
+				testGit(t, remote, "update-ref", "refs/heads/main", newRemoteHead, oldHead)
+			}
+			return runExternalCommand(stdin, name, args...)
+		}
+
+		require.ErrorContains(t, runHistoryReset(t, repo), "stale info")
+		assert.Equal(t, oldHead, testGit(t, repo, "rev-parse", "HEAD"))
+		assert.Equal(t, newRemoteHead, testGit(t, remote, "rev-parse", "main"))
+	})
+
+	t.Run("rejects a dirty checkout", func(t *testing.T) {
+		repo, remote := setupHistoryResetRepository(t)
+		oldHead := testGit(t, repo, "rev-parse", "HEAD")
+		require.NoError(t, os.WriteFile(filepath.Join(repo, "local.txt"), []byte("local work\n"), 0o600))
+
+		require.ErrorContains(t, runHistoryReset(t, repo), "commit or stash local changes")
+		assert.Equal(t, oldHead, testGit(t, repo, "rev-parse", "HEAD"))
+		assert.Equal(t, oldHead, testGit(t, remote, "rev-parse", "main"))
+		assert.Equal(t, "?? local.txt", testGit(t, repo, "status", "--porcelain", "--untracked-files=all"))
 	})
 }
 
@@ -243,6 +288,7 @@ func TestLoadConfigInteractive_BothEnabled(t *testing.T) {
 	assert.True(t, cfg.includeBinary)
 	assert.True(t, cfg.includeVersion)
 	assert.False(t, cfg.setupSecrets)
+	assert.False(t, cfg.resetHistory)
 }
 
 func TestLoadConfigInteractive_BinaryDisabled(t *testing.T) {
@@ -275,6 +321,7 @@ func TestLoadConfigInteractive_WhitespaceTrimmed(t *testing.T) {
 		AddConfirm("Include Binary Support?", huhtest.ConfirmAffirm).
 		AddConfirm("Include Versioning Support?", huhtest.ConfirmAffirm).
 		AddConfirm("Set GitHub Release Secrets?", huhtest.ConfirmNegative).
+		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -295,6 +342,7 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 		AddConfirm("Set GitHub Release Secrets?", huhtest.ConfirmAffirm).
 		AddResponse("GoReleaser Token", "  goreleaser-token  ").
 		AddResponse("Release Drafter Token", "  release-drafter-token  ").
+		AddConfirm(resetHistoryTitle, huhtest.ConfirmAffirm).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -303,19 +351,12 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 	assert.True(t, cfg.setupSecrets)
 	assert.Equal(t, "goreleaser-token", cfg.goreleaserToken)
 	assert.Equal(t, "release-drafter-token", cfg.releaseDrafterToken)
+	assert.True(t, cfg.resetHistory)
 }
 
-func TestReleaseTokenDescriptionsIncludeSecretNames(t *testing.T) {
-	assert.Equal(
-		t,
-		"Personal access token for GoReleaser; creates GitHub Actions secret GORELEASER_TOKEN; input is hidden",
-		goreleaserTokenDescription,
-	)
-	assert.Equal(
-		t,
-		"Personal access token for Release Drafter; creates GitHub Actions secret RELEASE_DRAFTER_TOKEN; input is hidden",
-		releaseDrafterTokenDescription,
-	)
+func TestReleaseTokenDescriptions(t *testing.T) {
+	want := readFile(t, "testdata/expected-release-token-descriptions")
+	assert.Equal(t, want, goreleaserTokenDescription+"\n\n"+releaseDrafterTokenDescription+"\n")
 }
 
 func TestReleaseSecretsDescription(t *testing.T) {
@@ -811,6 +852,70 @@ func getExpectedJustfile(t *testing.T, includeBinary bool) string {
 	return expectedJustfileNoBinary
 }
 
+func runHistoryReset(t *testing.T, repo string) error {
+	t.Helper()
+	t.Chdir(filepath.Join(repo, "bootstrap"))
+	return bootstrap(&config{
+		accountName:   testAccountName,
+		repoName:      testRepoName,
+		includeBinary: true,
+		resetHistory:  true,
+	})
+}
+
+func setupHistoryResetRepository(t *testing.T) (repo, remote string) {
+	t.Helper()
+	repo, remote = t.TempDir(), t.TempDir()
+	for _, name := range strings.Fields(testGit(t, repo, "rev-parse", "--local-env-vars")) {
+		if _, ok := os.LookupEnv(name); ok {
+			t.Setenv(name, "")
+			require.NoError(t, os.Unsetenv(name))
+		}
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("LC_ALL", "C")
+	testGit(t, repo, "init", "-b", "main")
+	testGit(t, repo, "config", "user.name", "Bootstrap Test")
+	testGit(t, repo, "config", "user.email", "test@example.com")
+	testGit(t, remote, "init", "--bare", "-b", "main")
+	testGit(t, remote, "config", "user.name", "Bootstrap Test")
+	testGit(t, remote, "config", "user.email", "test@example.com")
+	fixtures := filepath.Join(findModuleRoot(t), historyResetFixtures)
+	require.NoError(t, os.CopyFS(repo, os.DirFS(filepath.Join(fixtures, "input"))))
+	testGit(t, repo, "config", "core.excludesFile", filepath.Join(fixtures, "exclude"))
+	testGit(t, repo, "add", ".")
+	testGit(t, repo, "commit", "-m", "Template")
+	testGit(t, repo, "commit", "--allow-empty", "-m", "Second commit")
+	testGit(t, repo, "remote", "add", "origin", remote)
+	testGit(t, repo, "push", "-u", "origin", "main")
+	testGit(t, remote, "branch", "aaa/refs/heads/main", "main~1")
+
+	// Route GitHub SSH commands to the bare test repository.
+	t.Setenv("BOOTSTRAP_TEST_REMOTE", remote)
+	t.Setenv("GIT_SSH_VARIANT", "simple")
+	t.Setenv("GIT_SSH_COMMAND", `sh -c 'case "$2" in
+		git-upload-pack\ *) echo "test SSH diagnostic" >&2; exec git-upload-pack "$BOOTSTRAP_TEST_REMOTE" ;;
+		git-receive-pack\ *) exec git-receive-pack "$BOOTSTRAP_TEST_REMOTE" ;;
+		*) exit 1 ;;
+	esac' bootstrap-ssh`)
+	url := "git@github.com:" + testAccountName + "/" + testRepoName + ".git"
+	testGit(t, repo, "remote", "set-url", "origin", url)
+	testGit(t, repo, "remote", "set-url", "--push", "origin", url)
+	testGit(t, repo, "config", "url."+filepath.Join(remote, "wrong-target")+".pushInsteadOf", url)
+	return repo, remote
+}
+
+func testGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	//nolint:gosec // G204: tests supply Git arguments for temporary repositories.
+	cmd := exec.CommandContext(t.Context(), "git", args...)
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "git %v: %s", args, output)
+	return strings.TrimSpace(string(output))
+}
+
 func restoreCommandHooks(t *testing.T) {
 	t.Helper()
 
@@ -921,7 +1026,7 @@ func runLoadConfigInteractive(t *testing.T, includeBinary, includeVersion bool) 
 		responder = responder.AddConfirm("Set GitHub Release Secrets?", huhtest.ConfirmNegative)
 	}
 
-	stdin, stdout, cancel := responder.Start(t, 30*time.Second)
+	stdin, stdout, cancel := responder.AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).Start(t, 30*time.Second)
 	defer cancel()
 
 	return loadConfigInteractive(stdin, stdout)
