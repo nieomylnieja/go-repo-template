@@ -1,0 +1,12 @@
+{
+  "name": "All workflows",
+  "enforcement": "active",
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["push"]
+      }
+    }
+  ]
+}

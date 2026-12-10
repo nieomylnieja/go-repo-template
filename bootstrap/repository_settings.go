@@ -16,6 +16,18 @@ type repositoryLabel struct {
 	Description string `json:"description"`
 }
 
+type actionsPolicySummary struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type actionsPolicyDefinition struct {
+	Name        string                     `json:"name"`
+	Enforcement string                     `json:"enforcement"`
+	Conditions  map[string]json.RawMessage `json:"conditions,omitempty"`
+	Rules       json.RawMessage            `json:"rules"`
+}
+
 func (plan *templateCopy) addRepositorySettings(source, destinationID string) error {
 	src := repositoryAPIPath(source)
 	dst := repositoryAPIPath(plan.destination)
@@ -32,7 +44,15 @@ func (plan *templateCopy) addRepositorySettings(source, destinationID string) er
 	if err := plan.addTopics(dst, sourceSettings["topics"], destinationSettings["topics"]); err != nil {
 		return err
 	}
-	return plan.addActionsPolicies(src, dst, sourceSettings["visibility"], destinationSettings["visibility"])
+	if err := plan.addActionsPolicies(
+		src,
+		dst,
+		sourceSettings["visibility"],
+		destinationSettings["visibility"],
+	); err != nil {
+		return err
+	}
+	return plan.addActionsExecutionPolicies(src, dst)
 }
 
 func (plan *templateCopy) addRepositoryDefaults(
@@ -174,6 +194,68 @@ func (plan *templateCopy) addTopics(destination string, source, existing json.Ra
 		return fmt.Errorf("copying template topics would exceed GitHub's limit of %d topics", topicLimit)
 	}
 	return plan.add("PUT", "repository topics", destination+"/topics", map[string][]string{"names": current})
+}
+
+func (plan *templateCopy) addActionsExecutionPolicies(source, destination string) error {
+	source += "/actions/policies"
+	destination += "/actions/policies"
+	const query = "?has_parents=false&per_page=100"
+	policies, err := listActionsPolicies(source + query)
+	if err != nil || len(policies) == 0 {
+		return err
+	}
+	destinationPolicies, err := listActionsPolicies(destination + query)
+	if err != nil {
+		return err
+	}
+	existing := make(map[string]bool, len(destinationPolicies))
+	for _, policy := range destinationPolicies {
+		existing[strings.ToLower(policy.Name)] = true
+	}
+	for _, policy := range policies {
+		label := fmt.Sprintf("Actions policy %q", policy.Name)
+		if existing[strings.ToLower(policy.Name)] {
+			fmt.Printf("  Skipped existing %s\n", label)
+			continue
+		}
+		var definition actionsPolicyDefinition
+		endpoint := fmt.Sprintf("%s/%d", source, policy.ID)
+		if err := githubAPI(&definition, "", endpoint); err != nil {
+			return fmt.Errorf("read %s: %w", label, err)
+		}
+		if raw, found := definition.Conditions["workflow_path"]; found {
+			var paths struct {
+				Include []string `json:"include"`
+				Exclude []string `json:"exclude"`
+			}
+			if err := json.Unmarshal(raw, &paths); err != nil {
+				return fmt.Errorf("decode workflow paths for %s: %w", label, err)
+			}
+			// GitHub returns empty paths for all workflows but rejects them on creation.
+			if len(paths.Include) == 0 && len(paths.Exclude) == 0 {
+				delete(definition.Conditions, "workflow_path")
+			}
+		}
+		if err := plan.add("POST", label, destination, definition); err != nil {
+			return err
+		}
+		existing[strings.ToLower(policy.Name)] = true
+	}
+	return nil
+}
+
+func listActionsPolicies(endpoint string) ([]actionsPolicySummary, error) {
+	var pages []struct {
+		Policies []actionsPolicySummary `json:"policies"`
+	}
+	if err := githubAPI(&pages, "", endpoint, "--paginate", "--slurp"); err != nil {
+		return nil, fmt.Errorf("list %s: %w", endpoint, err)
+	}
+	var policies []actionsPolicySummary
+	for _, page := range pages {
+		policies = append(policies, page.Policies...)
+	}
+	return policies, nil
 }
 
 func (plan *templateCopy) addActionsPolicies(

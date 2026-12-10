@@ -53,9 +53,12 @@ account and repository names in both cases.
 
 ### GitHub repository settings
 
-Sign in to `gh` with administrative read access to the template's Actions
-policies. You also need permission to edit repository settings, Actions policies,
-and labels on the destination.
+Sign in to `gh` with permission to administer the template and edit repository
+settings, Actions policies, and labels on the destination.
+Fine-grained tokens and GitHub App tokens need `Administration: write` on both
+repositories, including for policy reads on the template.
+Without this access, configure the [PR labeling policy](#pr-labeling-policy)
+manually on the destination.
 Bootstrap uses GitHub's template link to find the source.
 
 - Copies merge methods and their default commit title and message formats.
@@ -72,6 +75,9 @@ Bootstrap uses GitHub's template link to find the source.
   allowlist, workflow token permissions, and permission for workflows to approve
   pull requests. It copies fork pull request policies when both repositories are
   public or both are private. GitHub enforces organization policies on the destination.
+- Copies repository-owned Actions execution policies, including event allowlists
+  and workflow path conditions. It keeps existing policies with matching names
+  and does not duplicate inherited organization or enterprise policies.
 
 Set `BOOTSTRAP_COPY_SETTINGS=true` when you run bootstrap with `BOOTSTRAP_ACCOUNT`
 and `BOOTSTRAP_REPO` for the destination. To copy or retry settings after
@@ -147,6 +153,29 @@ Use a dedicated fine-grained personal access token scoped to the generated
 repository with `Contents: read and write` and
 `Pull requests: read-only`.
 `Metadata: read-only` is included automatically.
+
+### PR labeling policy
+
+Public repositories need an Actions policy that allows `pull_request_target`
+for `.github/workflows/pr-autolabeler.yml`.
+See [GitHub's default event policy][pull-request-target-policy].
+GitHub copies the template's files but does not copy this repository setting.
+Enable [Copy GitHub Repository Settings](#github-repository-settings) during
+bootstrap to copy the template's policy.
+
+To configure the policy manually, open **Settings > Actions > Policies**.
+Create an active event policy, target only
+`.github/workflows/pr-autolabeler.yml`, and allow `pull_request_target`.
+Keep this workflow limited to PR metadata and labels.
+It must not check out or execute PR code.
+
+Without the policy, labeling fails with
+`GitHub restricts pull_request_target on public repositories by default`.
+The release draft can still succeed with missing categories or an incorrect
+version increment. After applying the policy, repair missing PR labels and
+rerun the **Release draft** workflow.
+
+[pull-request-target-policy]: https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target
 
 ## GitHub release secrets
 

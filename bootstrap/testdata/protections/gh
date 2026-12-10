@@ -109,6 +109,51 @@ repos/test-account/test-repo/labels)
 repos/test-account/test-repo/topics)
 	write_request topics-request PUT "${@:2}"
 	;;
+'repos/template-owner/template-repo/actions/policies?has_parents=false&per_page=100')
+	[[ "$*" == "$1 --paginate --slurp" ]]
+	printf '%s\n' '[{"policies":[{"id":71,"name":"Keep destination policy"}]},
+        {"policies":[{"id":72,"name":"Allow PR metadata labeling"},{"id":73,"name":"All workflows"}]}]'
+	;;
+'repos/test-account/test-repo/actions/policies?has_parents=false&per_page=100')
+	[[ "$*" == "$1 --paginate --slurp" ]]
+	created=''
+	if [[ -f "$BOOTSTRAP_TEST_STATE/actions-policy-request" ]]; then
+		created=',{"id":83,"name":"Allow PR metadata labeling"}'
+	fi
+	if [[ -f "$BOOTSTRAP_TEST_STATE/actions-all-workflows-request" ]]; then
+		created+=',{"id":84,"name":"All workflows"}'
+	fi
+	printf '[{"policies":[{"id":81,"name":"Destination-only policy"}]},
+        {"policies":[{"id":82,"name":"keep destination policy"}%s]}]\n' "$created"
+	;;
+repos/template-owner/template-repo/actions/policies/72)
+	printf '%s\n' '{"id":72,"name":"Allow PR metadata labeling","source_type":"Repository",
+        "source":"template-owner/template-repo","target":"actions","enforcement":"active",
+        "conditions":{"workflow_path":{"include":[".github/workflows/pr-autolabeler.yml"],"exclude":[]}},
+        "rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["pull_request_target"]}}],
+        "created_at":"2026-12-10T00:00:00Z","updated_at":"2026-12-10T00:00:00Z","node_id":"policy-id"}'
+	;;
+repos/template-owner/template-repo/actions/policies/73)
+	printf '%s\n' '{"id":73,"name":"All workflows","enforcement":"active",
+        "conditions":{"workflow_path":{"include":[],"exclude":[]}},
+        "rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["push"]}}]}'
+	;;
+repos/test-account/test-repo/actions/policies)
+	if [[ ! -f "$BOOTSTRAP_TEST_STATE/actions-policy-attempt" ]]; then
+		cat >"$BOOTSTRAP_TEST_STATE/actions-policy-attempt"
+		printf '%s\n' 'gh: Actions event policy rejected (HTTP 422)' >&2
+		exit 1
+	fi
+	request=$(cat)
+	case "$request" in
+	*'"name":"All workflows"'*)
+		printf '%s\n' "$request" | write_request actions-all-workflows-request POST "${@:2}"
+		;;
+	*)
+		printf '%s\n' "$request" | write_request actions-policy-request POST "${@:2}"
+		;;
+	esac
+	;;
 repos/template-owner/template-repo/actions/permissions)
 	printf '%s\n' '{"enabled":true,"allowed_actions":"selected","sha_pinning_required":true}'
 	;;

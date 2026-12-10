@@ -224,6 +224,12 @@ func TestBootstrap_CopyGitHubSettings(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(state, "workflow-request"))
 
 	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
+	require.Error(t, err, "%s", output)
+	assert.Contains(t, output, "Actions event policy rejected (HTTP 422)")
+	assert.FileExists(t, filepath.Join(state, "fork-request"))
+	assert.NoFileExists(t, filepath.Join(state, "actions-policy-request"))
+
+	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
 	require.NoError(t, err, "%s", output)
 	assert.DirExists(t, filepath.Join(project, "bootstrap"))
 	assert.NoFileExists(t, filepath.Join(state, "ruleset-request"))
@@ -244,6 +250,10 @@ func TestBootstrap_CopyGitHubSettings(t *testing.T) {
 	assert.JSONEq(t, `{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}`,
 		readFile(t, filepath.Join(state, "workflow-request")))
 	assert.JSONEq(t, `{"approval_policy":"first_time_contributors"}`, readFile(t, filepath.Join(state, "fork-request")))
+	assert.JSONEq(t, readFile(t, filepath.Join("testdata", "protections", "expected-actions-policy.json")),
+		readFile(t, filepath.Join(state, "actions-policy-request")))
+	assert.JSONEq(t, readFile(t, filepath.Join("testdata", "protections", "expected-all-workflows-policy.json")),
+		readFile(t, filepath.Join(state, "actions-all-workflows-request")))
 
 	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
 	require.NoError(t, err, "%s", output)
