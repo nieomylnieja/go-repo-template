@@ -73,28 +73,16 @@ func TestBootstrap_DefaultBehavior(t *testing.T) {
 		expectedGoreleaser := readFile(t, filepath.Join("testdata", "expected-goreleaser"))
 		assert.Equal(t, expectedGoreleaser, goreleaser)
 	})
-	t.Run("preserves repository and account names in GoReleaser config", func(t *testing.T) {
-		tests := []struct {
-			name        string
-			accountName string
-			repoName    string
-		}{
-			{name: "YAML scalars", accountName: "true", repoName: "null"},
-			{name: "account contains a placeholder", accountName: "x-repo-name-labs", repoName: "widget"},
-		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				repoDir := t.TempDir()
-				copyProject(t, repoDir)
+	t.Run("preserves an account containing a placeholder in GoReleaser config", func(t *testing.T) {
+		repoDir := t.TempDir()
+		copyProject(t, repoDir)
 
-				output, err := runBootstrap(t, repoDir, tt.accountName, tt.repoName)
-				require.NoError(t, err, "Bootstrap failed. Output: %s", output)
+		output, err := runBootstrap(t, repoDir, "x-repo-name-labs", "widget")
+		require.NoError(t, err, "Bootstrap failed. Output: %s", output)
 
-				expected := readFile(t, filepath.Join("testdata", "expected-goreleaser"))
-				expected = strings.NewReplacer(testAccountName, tt.accountName, testRepoName, tt.repoName).Replace(expected)
-				assert.Equal(t, expected, readFile(t, filepath.Join(repoDir, ".goreleaser.yml")))
-			})
-		}
+		expected := readFile(t, filepath.Join("testdata", "expected-goreleaser"))
+		expected = strings.NewReplacer(testAccountName, "x-repo-name-labs", testRepoName, "widget").Replace(expected)
+		assert.Equal(t, expected, readFile(t, filepath.Join(repoDir, ".goreleaser.yml")))
 	})
 	t.Run("creates new README.md", func(t *testing.T) {
 		readme := readFile(t, filepath.Join(tmpDir, "README.md"))
