@@ -737,6 +737,7 @@ func renameCmd(repoName string, stage bool) error {
 
 func replacePlaceholders(accountName, repoName string) error {
 	fmt.Println("  Replacing placeholders in files...")
+	replacer := strings.NewReplacer("x-github-account-name", accountName, "x-repo-name", repoName)
 
 	return filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -771,8 +772,7 @@ func replacePlaceholders(accountName, repoName string) error {
 			return nil
 		}
 
-		strContent = strings.ReplaceAll(strContent, "x-github-account-name", accountName)
-		strContent = strings.ReplaceAll(strContent, "x-repo-name", repoName)
+		strContent = replacer.Replace(strContent)
 
 		//nolint:gosec // G306: preserving original file permissions; symlinks already skipped above
 		if err := os.WriteFile(path, []byte(strContent), info.Mode().Perm()); err != nil {

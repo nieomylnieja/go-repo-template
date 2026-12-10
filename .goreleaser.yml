@@ -1,11 +1,11 @@
 # yaml-language-server: $schema=https://goreleaser.com/static/schema.json
-project_name: your-module-name
+project_name: "x-repo-name"
 version: 2
 
 release:
   make_latest: false
   github:
-    owner: nobl9
+    owner: "x-github-account-name"
     name: "{{ .ProjectName }}"
 
 builds:
