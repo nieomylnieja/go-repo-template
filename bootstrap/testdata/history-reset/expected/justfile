@@ -1,3 +1,7 @@
 # Run all unit tests
 test:
     go test ./...
+
+# Run Go linters
+check-lint:
+    golangci-lint run
