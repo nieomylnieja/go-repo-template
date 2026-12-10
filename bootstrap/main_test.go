@@ -68,6 +68,21 @@ func TestBootstrap_DefaultBehavior(t *testing.T) {
 		featureRequest := readFile(t, filepath.Join(tmpDir, ".github", "ISSUE_TEMPLATE", "feature_request.md"))
 		assert.NotContains(t, featureRequest, "x-repo-name")
 		assert.Contains(t, featureRequest, testRepoName)
+
+		goreleaser := readFile(t, filepath.Join(tmpDir, ".goreleaser.yml"))
+		expectedGoreleaser := readFile(t, filepath.Join("testdata", "expected-goreleaser"))
+		assert.Equal(t, expectedGoreleaser, goreleaser)
+	})
+	t.Run("preserves an account containing a placeholder in GoReleaser config", func(t *testing.T) {
+		repoDir := t.TempDir()
+		copyProject(t, repoDir)
+
+		output, err := runBootstrap(t, repoDir, "x-repo-name-labs", "widget")
+		require.NoError(t, err, "Bootstrap failed. Output: %s", output)
+
+		expected := readFile(t, filepath.Join("testdata", "expected-goreleaser"))
+		expected = strings.NewReplacer(testAccountName, "x-repo-name-labs", testRepoName, "widget").Replace(expected)
+		assert.Equal(t, expected, readFile(t, filepath.Join(repoDir, ".goreleaser.yml")))
 	})
 	t.Run("creates new README.md", func(t *testing.T) {
 		readme := readFile(t, filepath.Join(tmpDir, "README.md"))
