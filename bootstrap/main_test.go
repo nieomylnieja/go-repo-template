@@ -280,7 +280,7 @@ func TestBootstrap_MissingArguments(t *testing.T) {
 			copyProject(t, tmpDir)
 
 			output, err := runBootstrap(t, tmpDir, tt.args...)
-			assert.Error(t, err, "Expected bootstrap to fail with missing arguments")
+			require.Error(t, err, "Expected bootstrap to fail with missing arguments")
 			assert.Contains(t, output, tt.expectedErr)
 		})
 	}
@@ -881,7 +881,7 @@ func runHistoryReset(t *testing.T, repo string) error {
 func setupHistoryResetRepository(t *testing.T) (repo, remote string) {
 	t.Helper()
 	repo, remote = t.TempDir(), t.TempDir()
-	for _, name := range strings.Fields(testGit(t, repo, "rev-parse", "--local-env-vars")) {
+	for name := range strings.FieldsSeq(testGit(t, repo, "rev-parse", "--local-env-vars")) {
 		if _, ok := os.LookupEnv(name); ok {
 			t.Setenv(name, "")
 			require.NoError(t, os.Unsetenv(name))
@@ -961,7 +961,7 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 
 	// Build the Go bootstrap binary
 	bootstrapDir := filepath.Join(tmpDir, "bootstrap")
-	buildCmd := exec.Command("go", "build", "-o", "bootstrap-bin")
+	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", "bootstrap-bin")
 	buildCmd.Dir = bootstrapDir
 	output, err := buildCmd.CombinedOutput()
 	require.NoError(t, err, "Failed to build bootstrap binary. Output: %s", output)
@@ -991,7 +991,7 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 	// The tool expects to run from bootstrap/ and will cd .. to the project root
 	bootstrapBin := filepath.Join(bootstrapDir, "bootstrap-bin")
 	//nolint:gosec // G204: bootstrapBin is a test binary path, not user input
-	cmd := exec.Command(bootstrapBin)
+	cmd := exec.CommandContext(t.Context(), bootstrapBin)
 	cmd.Dir = bootstrapDir // Run from bootstrap/ directory
 
 	// Only set environment variables if values are provided

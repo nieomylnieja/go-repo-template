@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -116,7 +117,8 @@ func loadConfigFromEnv(accountName string) (*config, error) {
 		goreleaserToken = strings.TrimSpace(os.Getenv("BOOTSTRAP_GORELEASER_TOKEN"))
 		if goreleaserToken == "" {
 			return nil, errors.New(
-				"BOOTSTRAP_GORELEASER_TOKEN environment variable is required when BOOTSTRAP_SETUP_SECRETS=true and binary support is enabled",
+				"BOOTSTRAP_GORELEASER_TOKEN environment variable is required " +
+					"when BOOTSTRAP_SETUP_SECRETS=true and binary support is enabled",
 			)
 		}
 	}
@@ -124,7 +126,8 @@ func loadConfigFromEnv(accountName string) (*config, error) {
 		releaseDrafterToken = strings.TrimSpace(os.Getenv("BOOTSTRAP_RELEASE_DRAFTER_TOKEN"))
 		if releaseDrafterToken == "" {
 			return nil, errors.New(
-				"BOOTSTRAP_RELEASE_DRAFTER_TOKEN environment variable is required when BOOTSTRAP_SETUP_SECRETS=true and versioning support is enabled",
+				"BOOTSTRAP_RELEASE_DRAFTER_TOKEN environment variable is required " +
+					"when BOOTSTRAP_SETUP_SECRETS=true and versioning support is enabled",
 			)
 		}
 	}
@@ -196,6 +199,7 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 		Value(&cfg.releaseDrafterToken).
 		Validate(func(s string) error {
 			if strings.TrimSpace(s) == "" {
+				//nolint:staticcheck // ST1005: Release Drafter is a product name in a user-facing message.
 				return errors.New("Release Drafter token cannot be empty")
 			}
 			return nil
@@ -282,7 +286,7 @@ func releaseSecretsDescription(cfg *config) string {
 	}
 }
 
-func detectRepositoryIdentity() (string, string) {
+func detectRepositoryIdentity() (accountName, repoName string) {
 	if output, err := runGitCommand("", "git", "remote", "get-url", "origin"); err == nil {
 		if accountName, repoName := parseGitHubRepository(
 			strings.TrimSpace(string(output)),
@@ -313,7 +317,7 @@ func detectRepositoryIdentity() (string, string) {
 	return "", ""
 }
 
-func parseGitHubRepository(remoteURL string) (string, string) {
+func parseGitHubRepository(remoteURL string) (accountName, repoName string) {
 	remoteURL = strings.TrimSpace(remoteURL)
 	remoteURL = strings.TrimSuffix(remoteURL, ".git")
 
@@ -333,7 +337,7 @@ func parseGitHubRepository(remoteURL string) (string, string) {
 	}
 }
 
-func splitRepositoryName(repository string) (string, string) {
+func splitRepositoryName(repository string) (accountName, repoName string) {
 	parts := strings.Split(strings.Trim(repository, "/"), "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return "", ""
@@ -455,7 +459,9 @@ func setGitHubSecret(repo, secretName, token string) error {
 }
 
 func runExternalCommand(stdin, name string, args ...string) ([]byte, error) {
-	cmd := exec.Command(name, args...)
+	// The bootstrap entrypoint does not expose a caller context.
+	//nolint:gosec // G204: callers supply Git or GitHub CLI commands and arguments as separate values.
+	cmd := exec.CommandContext(context.Background(), name, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -545,7 +551,7 @@ func removeJustfileRecipes(isSectionHeader func(string) bool) error {
 	}
 
 	if inSection {
-		return fmt.Errorf("justfile section was never closed (no trailing blank line)")
+		return errors.New("justfile section was never closed (no trailing blank line)")
 	}
 
 	newContent := strings.Join(newLines, "\n")
@@ -807,13 +813,17 @@ func cleanupBootstrapFiles(repoName string) error {
 
 	if err := removeJustfileRecipes(func(line string) bool {
 		return line == "# Bootstrap the project from the template" ||
-			line == "# Run bootstrap tests"
+			line == "# Run bootstrap tests" ||
+			line == "# Run bootstrap linters"
 	}); err != nil {
 		return fmt.Errorf("failed to remove bootstrap recipes from justfile: %w", err)
 	}
 
 	if err := removeJustfileRecipeDependency("test", "test-bootstrap"); err != nil {
 		return fmt.Errorf("failed to remove bootstrap test dependency from justfile: %w", err)
+	}
+	if err := removeJustfileRecipeDependency("check-lint", "check-lint-bootstrap"); err != nil {
+		return fmt.Errorf("failed to remove bootstrap lint dependency from justfile: %w", err)
 	}
 
 	readme := fmt.Sprintf("# %s\n\nTODO\n", repoName)

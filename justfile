@@ -75,9 +75,14 @@ check-vet:
     go vet ./...
 
 # Run golangci-lint all-in-one linter with configuration defined inside .golangci.yml
-check-lint:
+check-lint: check-lint-bootstrap
     @{{ print_step }} "Running golangci-lint"
     golangci-lint run
+
+# Run bootstrap linters
+check-lint-bootstrap:
+    @{{ print_step }} "Running bootstrap linters"
+    cd bootstrap && golangci-lint run
 
 # Check spelling, rules are defined in cspell.json
 check-spell:

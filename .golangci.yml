@@ -34,19 +34,26 @@ linters:
     - lll
     - makezero
     - misspell
+    - modernize
     - nakedret
     - nilerr
+    - nilnesserr
+    - noctx
+    - nolintlint
+    - perfsprint
     - prealloc
     - predeclared
     - revive
     - rowserrcheck
     - sqlclosecheck
     - staticcheck
+    - testifylint
     - thelper
     - tparallel
     - unconvert
     - unparam
     - unused
+    - usetesting
     - wastedassign
     - whitespace
   settings:
@@ -63,6 +70,9 @@ linters:
       line-length: 120
     misspell:
       locale: US
+    nolintlint:
+      require-explanation: true
+      require-specific: true
     revive:
       rules:
         - name: unused-parameter

@@ -9,3 +9,11 @@ test-bootstrap:
 # Run all unit tests
 test: test-bootstrap
     go test ./...
+
+# Run bootstrap linters
+check-lint-bootstrap:
+    cd bootstrap && golangci-lint run
+
+# Run Go linters
+check-lint: check-lint-bootstrap
+    golangci-lint run
