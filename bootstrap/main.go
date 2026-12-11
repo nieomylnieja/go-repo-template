@@ -288,15 +288,13 @@ func releaseSecretsDescription(cfg *config) string {
 
 func detectRepositoryIdentity() (accountName, repoName string) {
 	if output, err := runGitCommand("", "git", "remote", "get-url", "origin"); err == nil {
-		if accountName, repoName := parseGitHubRepository(
-			strings.TrimSpace(string(output)),
-		); accountName != "" &&
-			repoName != "" {
+		accountName, repoName := parseGitHubRepository(strings.TrimSpace(string(output)))
+		if accountName != "" && repoName != "" {
 			return accountName, repoName
 		}
 	}
 
-	if output, err := runGitHubCommand(
+	output, err := runGitHubCommand(
 		"",
 		"gh",
 		"repo",
@@ -305,11 +303,10 @@ func detectRepositoryIdentity() (accountName, repoName string) {
 		"owner,name",
 		"--jq",
 		".owner.login + \"/\" + .name",
-	); err == nil {
-		if accountName, repoName := splitRepositoryName(
-			strings.TrimSpace(string(output)),
-		); accountName != "" &&
-			repoName != "" {
+	)
+	if err == nil {
+		accountName, repoName := splitRepositoryName(strings.TrimSpace(string(output)))
+		if accountName != "" && repoName != "" {
 			return accountName, repoName
 		}
 	}
@@ -638,11 +635,7 @@ func removeVersioningSupport() error {
 		}
 	}
 
-	if err := removeReleaseNotesCheck(); err != nil {
-		return err
-	}
-
-	return nil
+	return removeReleaseNotesCheck()
 }
 
 func removeReleaseNotesCheck() error {
@@ -811,11 +804,12 @@ func cleanupBootstrapFiles(repoName string) error {
 		}
 	}
 
-	if err := removeJustfileRecipes(func(line string) bool {
+	err := removeJustfileRecipes(func(line string) bool {
 		return line == "# Bootstrap the project from the template" ||
 			line == "# Run bootstrap tests" ||
 			line == "# Run bootstrap linters"
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("failed to remove bootstrap recipes from justfile: %w", err)
 	}
 
