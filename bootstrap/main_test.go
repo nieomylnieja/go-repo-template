@@ -116,24 +116,6 @@ func TestBootstrap_ResetHistory(t *testing.T) {
 		testGit(t, repo, "diff", "--no-index", "--", expected, published)
 	})
 
-	t.Run("copies protections after the bootstrap push", func(t *testing.T) {
-		state := setupProtectionCLI(t)
-		repo, remote := setupHistoryResetRepository(t)
-		t.Setenv("BOOTSTRAP_TEST_ORIGINAL_HEAD", testGit(t, remote, "rev-parse", "main"))
-		require.NoError(t, os.WriteFile(filepath.Join(state, "allow-branch-create"), nil, 0o600))
-		t.Chdir(filepath.Join(repo, "bootstrap"))
-
-		require.NoError(t, bootstrap(&config{
-			accountName:     testAccountName,
-			repoName:        testRepoName,
-			includeBinary:   true,
-			includeVersion:  true,
-			resetHistory:    true,
-			copyProtections: true,
-		}))
-		assert.FileExists(t, filepath.Join(state, "branch-created"))
-	})
-
 	t.Run("rejects a concurrent push", func(t *testing.T) {
 		repo, remote := setupHistoryResetRepository(t)
 		oldHead := testGit(t, repo, "rev-parse", "HEAD")
@@ -161,103 +143,6 @@ func TestBootstrap_ResetHistory(t *testing.T) {
 		assert.Equal(t, oldHead, testGit(t, remote, "rev-parse", "main"))
 		assert.Equal(t, "?? local.txt", testGit(t, repo, "status", "--porcelain", "--untracked-files=all"))
 	})
-}
-
-func TestBootstrap_CopyGitHubProtections(t *testing.T) {
-	project := t.TempDir()
-	copyProject(t, project)
-	state := setupProtectionCLI(t)
-	t.Setenv("BOOTSTRAP_SETUP_SECRETS", "false")
-
-	output, err := runBootstrap(t, project, testAccountName, testRepoName, "--copy-protections=invalid")
-	require.Error(t, err, "%s", output)
-	assert.Contains(t, output, "BOOTSTRAP_COPY_PROTECTIONS must be true, false, or only")
-	assert.DirExists(t, filepath.Join(project, "bootstrap"))
-	assert.NoFileExists(t, filepath.Join(state, "ruleset-request"))
-
-	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-protections=true")
-	require.Error(t, err, "%s", output)
-	assert.Contains(t, output, "branch protection creation failed (HTTP 422)")
-	assert.DirExists(t, filepath.Join(project, "bootstrap"))
-	assert.JSONEq(t, `{
-		"name":"Release tags","target":"tag","enforcement":"active",
-		"bypass_actors":[{"actor_type":"RepositoryRole","actor_id":5,"bypass_mode":"always"}],
-		"conditions":{"ref_name":{"include":["~ALL"],"exclude":[]}},
-		"rules":[{"type":"creation"}]
-	}`, readFile(t, filepath.Join(state, "ruleset-request")))
-
-	require.NoError(t, os.WriteFile(filepath.Join(state, "allow-branch-create"), nil, 0o600))
-	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-protections=only")
-	require.NoError(t, err, "%s", output)
-	assert.DirExists(t, filepath.Join(project, "bootstrap"))
-	assert.Contains(t, output, "Skipped existing ruleset")
-	assert.FileExists(t, filepath.Join(state, "branch-created"))
-	var request struct {
-		Variables struct{ Input json.RawMessage }
-	}
-	require.NoError(t, json.Unmarshal([]byte(readFile(t, filepath.Join(state, "branch-request"))), &request))
-	assert.JSONEq(t, `{
-		"repositoryId":"destination-id","pattern":"releases/*",
-		"requiredApprovingReviewCount":1,"requiresApprovingReviews":true,"requiresStatusChecks":true,
-		"requiredStatusChecks":[{"context":"build","appId":"actions-app-id"},{"context":"lint","appId":"any"}],
-		"bypassForcePushActorIds":[],"bypassPullRequestActorIds":["release-app-id"],
-		"pushActorIds":[],"reviewDismissalActorIds":[]
-	}`, string(request.Variables.Input))
-
-	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-protections=true")
-	require.NoError(t, err, "%s", output)
-	assert.Contains(t, output, "Skipped existing branch protection")
-	assert.NoDirExists(t, filepath.Join(project, "bootstrap"))
-}
-
-func TestBootstrap_CopyGitHubSettings(t *testing.T) {
-	project := t.TempDir()
-	copyProject(t, project)
-	state := setupProtectionCLI(t)
-	t.Setenv("BOOTSTRAP_SETUP_SECRETS", "false")
-
-	output, err := runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
-	require.Error(t, err, "%s", output)
-	assert.Contains(t, output, "Actions allowlist rejected (HTTP 422)")
-	assert.DirExists(t, filepath.Join(project, "bootstrap"))
-	assert.FileExists(t, filepath.Join(state, "actions-request"))
-	assert.NoFileExists(t, filepath.Join(state, "workflow-request"))
-
-	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
-	require.Error(t, err, "%s", output)
-	assert.Contains(t, output, "Actions event policy rejected (HTTP 422)")
-	assert.FileExists(t, filepath.Join(state, "fork-request"))
-	assert.NoFileExists(t, filepath.Join(state, "actions-policy-request"))
-
-	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
-	require.NoError(t, err, "%s", output)
-	assert.DirExists(t, filepath.Join(project, "bootstrap"))
-	assert.NoFileExists(t, filepath.Join(state, "ruleset-request"))
-	assert.JSONEq(t, `{
-		"default_branch":"main","allow_merge_commit":false,"allow_squash_merge":true,
-		"squash_merge_commit_title":"PR_TITLE","squash_merge_commit_message":"PR_BODY",
-		"pull_request_creation_policy":"collaborators_only",
-		"has_issues":true,"has_wiki":false,"delete_branch_on_merge":false
-	}`, readFile(t, filepath.Join(state, "repository-request")))
-	assert.JSONEq(t, `{"color":"000000","description":""}`, readFile(t, filepath.Join(state, "label-update")))
-	assert.JSONEq(t, `{"name":"new label","color":"ffffff","description":"New"}`,
-		readFile(t, filepath.Join(state, "label-create")))
-	assert.JSONEq(t, `{"names":["project","shared","go"]}`, readFile(t, filepath.Join(state, "topics-request")))
-	assert.JSONEq(t, `{"enabled":true,"allowed_actions":"selected","sha_pinning_required":true}`,
-		readFile(t, filepath.Join(state, "actions-request")))
-	assert.JSONEq(t, `{"github_owned_allowed":true,"verified_allowed":false,"patterns_allowed":["actions/checkout@*"]}`,
-		readFile(t, filepath.Join(state, "allowlist-request")))
-	assert.JSONEq(t, `{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}`,
-		readFile(t, filepath.Join(state, "workflow-request")))
-	assert.JSONEq(t, `{"approval_policy":"first_time_contributors"}`, readFile(t, filepath.Join(state, "fork-request")))
-	assert.JSONEq(t, readFile(t, filepath.Join("testdata", "protections", "expected-actions-policy.json")),
-		readFile(t, filepath.Join(state, "actions-policy-request")))
-	assert.JSONEq(t, readFile(t, filepath.Join("testdata", "protections", "expected-all-workflows-policy.json")),
-		readFile(t, filepath.Join(state, "actions-all-workflows-request")))
-
-	output, err = runBootstrap(t, project, testAccountName, testRepoName, "--copy-settings=only")
-	require.NoError(t, err, "%s", output)
-	assert.Contains(t, output, "No GitHub template configuration to apply")
 }
 
 func TestCopyGitHubSettings_TooManyTopics(t *testing.T) {
@@ -537,6 +422,7 @@ func TestLoadConfigInteractive_SkipsSecretsPromptWithoutReleaseFeatures(t *testi
 }
 
 func TestLoadConfigFromEnv(t *testing.T) {
+	t.Setenv(copyProtectionsEnv, "")
 	t.Setenv(copySettingsEnv, "")
 	tests := []struct {
 		name                    string
@@ -721,6 +607,22 @@ func TestLoadConfigFromEnv(t *testing.T) {
 			assert.Equal(t, tt.wantSetup, cfg.setupSecrets)
 			assert.Equal(t, tt.wantGoreleaserToken, cfg.goreleaserToken)
 			assert.Equal(t, tt.wantReleaseDrafterToken, cfg.releaseDrafterToken)
+		})
+	}
+}
+
+func TestLoadConfigFromEnv_RejectsInvalidCopyMode(t *testing.T) {
+	t.Setenv("BOOTSTRAP_REPO", testRepoName)
+	t.Setenv(copyProtectionsEnv, "")
+	t.Setenv(copySettingsEnv, "")
+
+	for _, option := range []string{copyProtectionsEnv, copySettingsEnv} {
+		t.Run(option, func(t *testing.T) {
+			t.Setenv(option, "copy-only")
+
+			cfg, err := loadConfigFromEnv(testAccountName)
+			require.ErrorContains(t, err, option+" must be true, false, or only")
+			assert.Nil(t, cfg)
 		})
 	}
 }
@@ -1090,18 +992,8 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 	repoName := ""
 	noBinary := "false"
 	noVersioning := "false"
-	copyProtections := ""
-	copySettings := ""
 
 	for _, arg := range args {
-		if mode, ok := strings.CutPrefix(arg, "--copy-protections="); ok {
-			copyProtections = mode
-			continue
-		}
-		if mode, ok := strings.CutPrefix(arg, "--copy-settings="); ok {
-			copySettings = mode
-			continue
-		}
 		switch arg {
 		case "--no-binary":
 			noBinary = "true"
@@ -1128,23 +1020,12 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 		"BOOTSTRAP_REPO="+repoName,
 		"BOOTSTRAP_NO_BINARY="+noBinary,
 		"BOOTSTRAP_NO_VERSIONING="+noVersioning,
-		"BOOTSTRAP_COPY_PROTECTIONS="+copyProtections,
-		"BOOTSTRAP_COPY_SETTINGS="+copySettings,
+		copyProtectionsEnv+"=",
+		copySettingsEnv+"=",
 	)
 
 	output, err = cmd.CombinedOutput()
 	return string(output), err
-}
-
-func setupProtectionCLI(t *testing.T) string {
-	t.Helper()
-	state := t.TempDir()
-	fixtures, err := filepath.Abs("testdata/protections")
-	require.NoError(t, err)
-	t.Setenv("PATH", fixtures+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("BOOTSTRAP_TEST_STATE", state)
-	t.Setenv("BOOTSTRAP_TEST_FIXTURES", fixtures)
-	return state
 }
 
 func readFile(t *testing.T, path string) string {
