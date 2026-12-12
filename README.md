@@ -35,6 +35,8 @@ The CLI will guide you through an interactive form to configure your new project
 - **Copy GitHub Repository Settings?** Defaults to No. Choose Yes to copy
   repository defaults, labels, topics, and Actions policies from the template.
   If you reset history, bootstrap applies these settings after the push.
+- **Enable Renovate?** Defaults to No. Choose Yes to add this repository to an
+  existing Renovate installation or open GitHub to install the app.
 
 ### GitHub repository protections
 
@@ -227,9 +229,23 @@ The configuration is located in [.github/renovate.json5](./.github/renovate.json
 
 To enable Renovate for your repository:
 
-1. Install the [Renovate GitHub App](https://github.com/apps/renovate).
-2. Grant it access to your repository.
-3. Renovate will automatically start monitoring your dependencies.
+1. Choose **Enable Renovate?** during bootstrap.
+2. Enter the installation ID from the installed Renovate app's settings URL.
+   Leave it empty to open the [installation page](https://github.com/apps/renovate/installations/new).
+3. If the browser opens, complete installation and grant access to your repository.
+
+API setup requires `gh` authentication with repository admin access and a token
+authorized to [add repositories to an app installation](https://docs.github.com/en/rest/apps/installations#add-a-repository-to-an-app-installation).
+Use the ID for Renovate installed on the account that owns the repository.
+GitHub does not let a standard `gh` login list personal app installations.
+API errors stop bootstrap before it changes project files.
+Opening the browser leaves Renovate setup pending until you approve access.
+If Renovate already has access to all repositories, skip this step.
+
+For setup through the environment, set `BOOTSTRAP_ENABLE_RENOVATE=true` along
+with `BOOTSTRAP_ACCOUNT` and `BOOTSTRAP_REPO`. Set
+`BOOTSTRAP_RENOVATE_INSTALLATION_ID` to use an existing installation.
+If the installation ID is empty, bootstrap opens the installation page.
 
 ## Gitsync
 

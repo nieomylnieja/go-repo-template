@@ -47,17 +47,19 @@ var (
 )
 
 type config struct {
-	accountName         string
-	repoName            string
-	includeBinary       bool
-	includeVersion      bool
-	setupSecrets        bool
-	goreleaserToken     string
-	releaseDrafterToken string
-	resetHistory        bool
-	copyProtections     bool
-	copySettings        bool
-	copyOnly            bool
+	accountName            string
+	repoName               string
+	includeBinary          bool
+	includeVersion         bool
+	setupSecrets           bool
+	goreleaserToken        string
+	releaseDrafterToken    string
+	resetHistory           bool
+	copyProtections        bool
+	copySettings           bool
+	copyOnly               bool
+	enableRenovate         bool
+	renovateInstallationID string
 }
 
 type configPage struct {
@@ -94,6 +96,7 @@ func run() error {
 	fmt.Printf("  Secret setup: %v\n", cfg.setupSecrets)
 	fmt.Printf("  Copy GitHub repository protections: %v\n", cfg.copyProtections)
 	fmt.Printf("  Copy GitHub repository settings: %v\n", cfg.copySettings)
+	fmt.Printf("  Enable Renovate: %v\n", cfg.enableRenovate)
 	fmt.Printf("  Reset Git history and push: %v\n\n", cfg.resetHistory)
 
 	if err := bootstrap(cfg); err != nil {
@@ -180,6 +183,13 @@ func loadConfigFromEnv(accountName string) (*config, error) {
 	cfg.setupSecrets = setupSecrets
 	cfg.goreleaserToken = goreleaserToken
 	cfg.releaseDrafterToken = releaseDrafterToken
+	cfg.enableRenovate = os.Getenv(enableRenovateEnv) == "true"
+	if cfg.enableRenovate {
+		cfg.renovateInstallationID = strings.TrimSpace(os.Getenv(renovateInstallationIDEnv))
+		if err := validateRenovateInstallationID(cfg.renovateInstallationID); err != nil {
+			return nil, fmt.Errorf("%s: %w", renovateInstallationIDEnv, err)
+		}
+	}
 	return cfg, nil
 }
 
@@ -204,6 +214,10 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 	resetTitle, resetDescription := promptText(resetHistoryTitle, resetHistoryDescription, accessible)
 	protectionsTitle, protectionsDescription := promptText(copyProtectionsTitle, copyProtectionsDescription, accessible)
 	settingsTitle, settingsDescription := promptText(copySettingsTitle, copySettingsDescription, accessible)
+	renovateTitle, renovateDescription := promptText(enableRenovateTitle, enableRenovateDescription, accessible)
+	installationTitle, installationDescription := promptText(
+		"Renovate Installation ID (optional)", renovateInstallationDescription, accessible,
+	)
 
 	accountInput := huh.NewInput().
 		Title("GitHub Account Name").
@@ -268,6 +282,15 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 		Title(settingsTitle).
 		Description(settingsDescription).
 		Value(&cfg.copySettings)
+	renovateConfirm := huh.NewConfirm().
+		Title(renovateTitle).
+		Description(renovateDescription).
+		Value(&cfg.enableRenovate)
+	installationInput := huh.NewInput().
+		Title(installationTitle).
+		Description(installationDescription).
+		Value(&cfg.renovateInstallationID).
+		Validate(validateRenovateInstallationID)
 
 	pages := []configPage{
 		{fields: []huh.Field{accountInput, repoInput}},
@@ -285,12 +308,17 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 		{fields: []huh.Field{resetHistoryConfirm}},
 		{fields: []huh.Field{copyProtectionsConfirm}},
 		{fields: []huh.Field{copySettingsConfirm}},
+		{fields: []huh.Field{renovateConfirm}},
+		{fields: []huh.Field{installationInput}, hidden: func() bool {
+			return !cfg.enableRenovate
+		}},
 	}
 	if err := runConfigForm(in, out, pages, accessible); err != nil {
 		return nil, fmt.Errorf("form error: %w", err)
 	}
 	cfg.accountName = strings.TrimSpace(cfg.accountName)
 	cfg.repoName = strings.TrimSpace(cfg.repoName)
+	cfg.renovateInstallationID = strings.TrimSpace(cfg.renovateInstallationID)
 	if cfg.setupSecrets && cfg.includeBinary {
 		cfg.goreleaserToken = strings.TrimSpace(cfg.goreleaserToken)
 	}
@@ -456,6 +484,11 @@ func bootstrap(cfg *config) error {
 			return fmt.Errorf("failed to set up release secrets: %w", err)
 		}
 	}
+	if cfg.enableRenovate {
+		if err := setupRenovate(cfg); err != nil {
+			return fmt.Errorf("failed to set up Renovate: %w", err)
+		}
+	}
 	if reset == nil {
 		if err := settings.apply(); err != nil {
 			return err
@@ -543,7 +576,7 @@ func setGitHubSecret(repo, secretName, token string) error {
 
 func runExternalCommand(stdin, name string, args ...string) ([]byte, error) {
 	// The bootstrap entrypoint does not expose a caller context.
-	//nolint:gosec // G204: callers supply Git or GitHub CLI commands and arguments as separate values.
+	//nolint:gosec // G204: callers supply executable names and arguments as separate values.
 	cmd := exec.CommandContext(context.Background(), name, args...)
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
