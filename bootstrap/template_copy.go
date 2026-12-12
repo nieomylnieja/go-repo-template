@@ -337,7 +337,7 @@ func (plan templateCopy) apply() error {
 		if request.method == "POST" {
 			verb, pastTense = "create", "Created"
 		}
-		if err := githubAPI(
+		err := githubAPI(
 			nil,
 			string(request.body),
 			request.endpoint,
@@ -345,7 +345,8 @@ func (plan templateCopy) apply() error {
 			request.method,
 			"--input",
 			"-",
-		); err != nil {
+		)
+		if err != nil {
 			return fmt.Errorf("%s %s in %s: %w", verb, request.label, plan.destination, err)
 		}
 		fmt.Printf("  %s %s\n", pastTense, request.label)

@@ -44,12 +44,13 @@ func (plan *templateCopy) addRepositorySettings(source, destinationID string) er
 	if err := plan.addTopics(dst, sourceSettings["topics"], destinationSettings["topics"]); err != nil {
 		return err
 	}
-	if err := plan.addActionsPolicies(
+	err = plan.addActionsPolicies(
 		src,
 		dst,
 		sourceSettings["visibility"],
 		destinationSettings["visibility"],
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
 	return plan.addActionsExecutionPolicies(src, dst)
@@ -268,8 +269,9 @@ func (plan *templateCopy) addActionsPolicies(
 	if err != nil {
 		return err
 	}
-	if err := plan.addPolicy(destination, "Actions permissions", policy, existing,
-		"enabled", "allowed_actions", "sha_pinning_required"); err != nil {
+	err = plan.addPolicy(destination, "Actions permissions", policy, existing,
+		"enabled", "allowed_actions", "sha_pinning_required")
+	if err != nil {
 		return err
 	}
 	if string(policy["enabled"]) != "true" {
@@ -281,8 +283,9 @@ func (plan *templateCopy) addActionsPolicies(
 			return err
 		}
 	}
-	if err := plan.copyPolicy(source, destination, "/workflow", "Actions workflow permissions",
-		"default_workflow_permissions", "can_approve_pull_request_reviews"); err != nil {
+	err = plan.copyPolicy(source, destination, "/workflow", "Actions workflow permissions",
+		"default_workflow_permissions", "can_approve_pull_request_reviews")
+	if err != nil {
 		return err
 	}
 	switch {
