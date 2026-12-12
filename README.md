@@ -29,6 +29,61 @@ The CLI will guide you through an interactive form to configure your new project
 - **Reset Git History and Push?** Defaults to No. Choose Yes to replace the
   current branch locally and on `origin` with one bootstrap commit. Start with
   a clean checkout and set `origin` to the GitHub repository selected in the form.
+- **Copy GitHub Repository Protections?** Defaults to No. Choose Yes to copy
+  repository rulesets and classic branch protection from the source template.
+  If you reset history, bootstrap applies protections after the push.
+- **Copy GitHub Repository Settings?** Defaults to No. Choose Yes to copy
+  repository defaults, labels, topics, and Actions policies from the template.
+  If you reset history, bootstrap applies these settings after the push.
+
+### GitHub repository protections
+
+Sign in to `gh` with access to the template's ruleset bypass lists and
+permission to create rules on the new repository. Bootstrap uses GitHub's
+template link to find the source. It skips existing rulesets with the same name
+and classic rules with the same branch pattern. GitHub must support the copied
+rules and referenced actors on the destination. Configure classic merge queues
+separately because GitHub's API omits that setting from classic rules.
+
+Set `BOOTSTRAP_COPY_PROTECTIONS=true` when you run bootstrap with
+`BOOTSTRAP_ACCOUNT` and `BOOTSTRAP_REPO` in the environment.
+To copy or retry protections after bootstrap finishes, run from a checkout
+of the template and set `BOOTSTRAP_COPY_PROTECTIONS=only`. Use the destination
+account and repository names in both cases.
+
+### GitHub repository settings
+
+Sign in to `gh` with permission to administer the template and edit repository
+settings, Actions policies, and labels on the destination.
+Fine-grained tokens and GitHub App tokens need `Administration: write` on both
+repositories, including for policy reads on the template.
+Without this access, configure the [PR labeling policy](#pr-labeling-policy)
+manually on the destination.
+Bootstrap uses GitHub's template link to find the source.
+
+- Copies merge methods and their default commit title and message formats.
+  It also copies auto-merge, pull request branch updates, deletion of merged
+  branches, web commit signoff, and who can open pull requests.
+  It copies feature toggles for issues, pull requests, projects, the wiki, and discussions.
+- Changes the default branch if the template's default branch exists on the
+  destination.
+- Adds missing labels and topics. For labels with matching names, it updates
+  the color and description. It keeps destination-only labels and topics.
+  If the combined topic list exceeds GitHub's limit, bootstrap reports an error.
+- Copies Actions permissions and the requirement to pin actions to a commit SHA.
+  For templates with Actions enabled, it also copies the selected actions
+  allowlist, workflow token permissions, and permission for workflows to approve
+  pull requests. It copies fork pull request policies when both repositories are
+  public or both are private. GitHub enforces organization policies on the destination.
+- Copies repository-owned Actions execution policies, including event allowlists
+  and workflow path conditions. It keeps existing policies with matching names
+  and does not duplicate inherited organization or enterprise policies.
+
+Set `BOOTSTRAP_COPY_SETTINGS=true` when you run bootstrap with `BOOTSTRAP_ACCOUNT`
+and `BOOTSTRAP_REPO` for the destination. To copy or retry settings after
+bootstrap finishes, run the CLI from a checkout of the template and set
+`BOOTSTRAP_COPY_SETTINGS=only`. You can enable both copy options in one run.
+An `only` value skips the local project setup.
 
 ## Devbox
 
@@ -99,6 +154,29 @@ repository with `Contents: read and write` and
 `Pull requests: read-only`.
 `Metadata: read-only` is included automatically.
 
+### PR labeling policy
+
+Public repositories need an Actions policy that allows `pull_request_target`
+for `.github/workflows/pr-autolabeler.yml`.
+See [GitHub's default event policy][pull-request-target-policy].
+GitHub copies the template's files but does not copy this repository setting.
+Enable [Copy GitHub Repository Settings](#github-repository-settings) during
+bootstrap to copy the template's policy.
+
+To configure the policy manually, open **Settings > Actions > Policies**.
+Create an active event policy, target only
+`.github/workflows/pr-autolabeler.yml`, and allow `pull_request_target`.
+Keep this workflow limited to PR metadata and labels.
+It must not check out or execute PR code.
+
+Without the policy, labeling fails with
+`GitHub restricts pull_request_target on public repositories by default`.
+The release draft can still succeed with missing categories or an incorrect
+version increment. After applying the policy, repair missing PR labels and
+rerun the **Release draft** workflow.
+
+[pull-request-target-policy]: https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target
+
 ## GitHub release secrets
 
 The bootstrap CLI does not create personal access tokens.
@@ -124,10 +202,9 @@ gh secret set RELEASE_DRAFTER_TOKEN --repo <github-account-name>/<repo-name>
 In order for some automations to work, like
 [Release Drafter](https://github.com/release-drafter/release-drafter),
 we need a predefined set of labels.
-If you create a new repository from this template, the labels will be
-automatically transferred for you.
-However, if you want to use these automations in an existing repository,
-you'll need to create these labels.
+Use the [repository settings option](#github-repository-settings) in bootstrap
+to copy the template's labels. For a repository without a GitHub template link,
+create the labels separately.
 There's a convenience script for that,
 located [here](./bootstrap/add-labels.bash).
 Run the following:

@@ -2,6 +2,7 @@ package main
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -159,6 +160,14 @@ func TestBootstrap_ResetHistory(t *testing.T) {
 	})
 }
 
+func TestCopyGitHubSettings_TooManyTopics(t *testing.T) {
+	var plan templateCopy
+	const existing = `["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t"]`
+	err := plan.addTopics("repos/test-account/test-repo", json.RawMessage(`["go"]`), json.RawMessage(existing))
+	require.ErrorContains(t, err, "GitHub's limit of 20 topics")
+	assert.Empty(t, plan.requests)
+}
+
 func TestBootstrap_NoBinaryFlag(t *testing.T) {
 	tmpDir := t.TempDir()
 	copyProject(t, tmpDir)
@@ -304,6 +313,8 @@ func TestLoadConfigInteractive_BothEnabled(t *testing.T) {
 	assert.True(t, cfg.includeVersion)
 	assert.False(t, cfg.setupSecrets)
 	assert.False(t, cfg.resetHistory)
+	assert.False(t, cfg.copyProtections)
+	assert.False(t, cfg.copySettings)
 }
 
 func TestLoadConfigInteractive_BinaryDisabled(t *testing.T) {
@@ -337,6 +348,8 @@ func TestLoadConfigInteractive_WhitespaceTrimmed(t *testing.T) {
 		AddConfirm("Include Versioning Support?", huhtest.ConfirmAffirm).
 		AddConfirm("Set GitHub Release Secrets?", huhtest.ConfirmNegative).
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
+		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
+		AddConfirm(copySettingsTitle, huhtest.ConfirmNegative).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -358,6 +371,8 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 		AddResponse("GoReleaser Token", "  goreleaser-token  ").
 		AddResponse("Release Drafter Token", "  release-drafter-token  ").
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmAffirm).
+		AddConfirm(copyProtectionsTitle, huhtest.ConfirmAffirm).
+		AddConfirm(copySettingsTitle, huhtest.ConfirmAffirm).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -367,6 +382,8 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 	assert.Equal(t, "goreleaser-token", cfg.goreleaserToken)
 	assert.Equal(t, "release-drafter-token", cfg.releaseDrafterToken)
 	assert.True(t, cfg.resetHistory)
+	assert.True(t, cfg.copyProtections)
+	assert.True(t, cfg.copySettings)
 }
 
 func TestReleaseTokenDescriptions(t *testing.T) {
@@ -420,6 +437,8 @@ func TestLoadConfigInteractive_SkipsSecretsPromptWithoutReleaseFeatures(t *testi
 }
 
 func TestLoadConfigFromEnv(t *testing.T) {
+	t.Setenv(copyProtectionsEnv, "")
+	t.Setenv(copySettingsEnv, "")
 	tests := []struct {
 		name                    string
 		account                 string
@@ -588,6 +607,7 @@ func TestLoadConfigFromEnv(t *testing.T) {
 			t.Setenv("BOOTSTRAP_SETUP_SECRETS", tt.setupSecrets)
 			t.Setenv("BOOTSTRAP_GORELEASER_TOKEN", tt.goreleaserToken)
 			t.Setenv("BOOTSTRAP_RELEASE_DRAFTER_TOKEN", tt.releaseDrafterToken)
+			t.Setenv("BOOTSTRAP_COPY_PROTECTIONS", "")
 
 			cfg, err := loadConfigFromEnv(tt.account)
 			if tt.wantErr {
@@ -602,6 +622,22 @@ func TestLoadConfigFromEnv(t *testing.T) {
 			assert.Equal(t, tt.wantSetup, cfg.setupSecrets)
 			assert.Equal(t, tt.wantGoreleaserToken, cfg.goreleaserToken)
 			assert.Equal(t, tt.wantReleaseDrafterToken, cfg.releaseDrafterToken)
+		})
+	}
+}
+
+func TestLoadConfigFromEnv_RejectsInvalidCopyMode(t *testing.T) {
+	t.Setenv("BOOTSTRAP_REPO", testRepoName)
+	t.Setenv(copyProtectionsEnv, "")
+	t.Setenv(copySettingsEnv, "")
+
+	for _, option := range []string{copyProtectionsEnv, copySettingsEnv} {
+		t.Run(option, func(t *testing.T) {
+			t.Setenv(option, "copy-only")
+
+			cfg, err := loadConfigFromEnv(testAccountName)
+			require.ErrorContains(t, err, option+" must be true, false, or only")
+			assert.Nil(t, cfg)
 		})
 	}
 }
@@ -994,18 +1030,14 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(t.Context(), bootstrapBin)
 	cmd.Dir = bootstrapDir // Run from bootstrap/ directory
 
-	// Only set environment variables if values are provided
-	// This allows testing the error case when required args are missing
-	env := os.Environ()
-	if accountName != "" || repoName != "" {
-		env = append(env,
-			"BOOTSTRAP_ACCOUNT="+accountName,
-			"BOOTSTRAP_REPO="+repoName,
-			"BOOTSTRAP_NO_BINARY="+noBinary,
-			"BOOTSTRAP_NO_VERSIONING="+noVersioning,
-		)
-	}
-	cmd.Env = env
+	cmd.Env = append(os.Environ(),
+		"BOOTSTRAP_ACCOUNT="+accountName,
+		"BOOTSTRAP_REPO="+repoName,
+		"BOOTSTRAP_NO_BINARY="+noBinary,
+		"BOOTSTRAP_NO_VERSIONING="+noVersioning,
+		copyProtectionsEnv+"=",
+		copySettingsEnv+"=",
+	)
 
 	output, err = cmd.CombinedOutput()
 	return string(output), err
@@ -1041,7 +1073,11 @@ func runLoadConfigInteractive(t *testing.T, includeBinary, includeVersion bool) 
 		responder = responder.AddConfirm("Set GitHub Release Secrets?", huhtest.ConfirmNegative)
 	}
 
-	stdin, stdout, cancel := responder.AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).Start(t, 30*time.Second)
+	stdin, stdout, cancel := responder.
+		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
+		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
+		AddConfirm(copySettingsTitle, huhtest.ConfirmNegative).
+		Start(t, 30*time.Second)
 	defer cancel()
 
 	return loadConfigInteractive(stdin, stdout)
