@@ -47,19 +47,21 @@ var (
 )
 
 type config struct {
-	accountName            string
-	repoName               string
-	includeBinary          bool
-	includeVersion         bool
-	setupSecrets           bool
-	goreleaserToken        string
-	releaseDrafterToken    string
-	resetHistory           bool
-	copyProtections        bool
-	copySettings           bool
-	copyOnly               bool
-	enableRenovate         bool
-	renovateInstallationID string
+	accountName                   string
+	repoName                      string
+	includeBinary                 bool
+	includeVersion                bool
+	setupSecrets                  bool
+	goreleaserToken               string
+	releaseDrafterToken           string
+	resetHistory                  bool
+	copyProtections               bool
+	copySettings                  bool
+	copyOnly                      bool
+	enableRenovate                bool
+	renovateInstallationID        string
+	enableRenovateApprove         bool
+	renovateApproveInstallationID string
 }
 
 type configPage struct {
@@ -97,6 +99,7 @@ func run() error {
 	fmt.Printf("  Copy GitHub repository protections: %v\n", cfg.copyProtections)
 	fmt.Printf("  Copy GitHub repository settings: %v\n", cfg.copySettings)
 	fmt.Printf("  Enable Renovate: %v\n", cfg.enableRenovate)
+	fmt.Printf("  Enable Renovate Approve: %v\n", cfg.enableRenovateApprove)
 	fmt.Printf("  Reset Git history and push: %v\n\n", cfg.resetHistory)
 
 	if err := bootstrap(cfg); err != nil {
@@ -186,8 +189,15 @@ func loadConfigFromEnv(accountName string) (*config, error) {
 	cfg.enableRenovate = os.Getenv(enableRenovateEnv) == "true"
 	if cfg.enableRenovate {
 		cfg.renovateInstallationID = strings.TrimSpace(os.Getenv(renovateInstallationIDEnv))
-		if err := validateRenovateInstallationID(cfg.renovateInstallationID); err != nil {
+		if err := validateInstallationID(cfg.renovateInstallationID); err != nil {
 			return nil, fmt.Errorf("%s: %w", renovateInstallationIDEnv, err)
+		}
+	}
+	cfg.enableRenovateApprove = os.Getenv(enableRenovateApproveEnv) == "true"
+	if cfg.enableRenovateApprove {
+		cfg.renovateApproveInstallationID = strings.TrimSpace(os.Getenv(renovateApproveInstallationIDEnv))
+		if err := validateRenovateApproveInstallationID(cfg.renovateApproveInstallationID, cfg); err != nil {
+			return nil, fmt.Errorf("%s: %w", renovateApproveInstallationIDEnv, err)
 		}
 	}
 	return cfg, nil
@@ -217,6 +227,14 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 	renovateTitle, renovateDescription := promptText(enableRenovateTitle, enableRenovateDescription, accessible)
 	installationTitle, installationDescription := promptText(
 		"Renovate Installation ID (optional)", renovateInstallationDescription, accessible,
+	)
+	approveTitle, approveDescription := promptText(
+		enableRenovateApproveTitle,
+		enableRenovateApproveDescription,
+		accessible,
+	)
+	approveInstallationTitle, approveInstallationDescription := promptText(
+		"Renovate Approve Installation ID (optional)", renovateApproveInstallationDescription, accessible,
 	)
 
 	accountInput := huh.NewInput().
@@ -290,7 +308,18 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 		Title(installationTitle).
 		Description(installationDescription).
 		Value(&cfg.renovateInstallationID).
-		Validate(validateRenovateInstallationID)
+		Validate(validateInstallationID)
+	approveConfirm := huh.NewConfirm().
+		Title(approveTitle).
+		Description(approveDescription).
+		Value(&cfg.enableRenovateApprove)
+	approveInstallationInput := huh.NewInput().
+		Title(approveInstallationTitle).
+		Description(approveInstallationDescription).
+		Value(&cfg.renovateApproveInstallationID).
+		Validate(func(value string) error {
+			return validateRenovateApproveInstallationID(value, cfg)
+		})
 
 	pages := []configPage{
 		{fields: []huh.Field{accountInput, repoInput}},
@@ -312,6 +341,10 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 		{fields: []huh.Field{installationInput}, hidden: func() bool {
 			return !cfg.enableRenovate
 		}},
+		{fields: []huh.Field{approveConfirm}},
+		{fields: []huh.Field{approveInstallationInput}, hidden: func() bool {
+			return !cfg.enableRenovateApprove
+		}},
 	}
 	if err := runConfigForm(in, out, pages, accessible); err != nil {
 		return nil, fmt.Errorf("form error: %w", err)
@@ -319,6 +352,7 @@ func loadConfigInteractive(in io.Reader, out io.Writer) (*config, error) {
 	cfg.accountName = strings.TrimSpace(cfg.accountName)
 	cfg.repoName = strings.TrimSpace(cfg.repoName)
 	cfg.renovateInstallationID = strings.TrimSpace(cfg.renovateInstallationID)
+	cfg.renovateApproveInstallationID = strings.TrimSpace(cfg.renovateApproveInstallationID)
 	if cfg.setupSecrets && cfg.includeBinary {
 		cfg.goreleaserToken = strings.TrimSpace(cfg.goreleaserToken)
 	}
@@ -485,8 +519,19 @@ func bootstrap(cfg *config) error {
 		}
 	}
 	if cfg.enableRenovate {
-		if err := setupRenovate(cfg); err != nil {
+		if err := setupRenovateApp(cfg, "Renovate", cfg.renovateInstallationID, renovateInstallationURL); err != nil {
 			return fmt.Errorf("failed to set up Renovate: %w", err)
+		}
+	}
+	if cfg.enableRenovateApprove {
+		err := setupRenovateApp(
+			cfg,
+			"Renovate Approve",
+			cfg.renovateApproveInstallationID,
+			renovateApproveInstallationURL,
+		)
+		if err != nil {
+			return fmt.Errorf("failed to set up Renovate Approve: %w", err)
 		}
 	}
 	if reset == nil {

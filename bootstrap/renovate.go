@@ -20,9 +20,18 @@ const (
 	renovateInstallationDescription = "Use the numeric ID from the installed Renovate app's settings URL.\n" +
 		"Leave empty to open GitHub setup. Approval must be completed in the browser."
 	renovateInstallationURL = "https://github.com/apps/renovate/installations/new"
+
+	enableRenovateApproveEnv         = "BOOTSTRAP_ENABLE_RENOVATE_APPROVE"
+	renovateApproveInstallationIDEnv = "BOOTSTRAP_RENOVATE_APPROVE_INSTALLATION_ID"
+	enableRenovateApproveTitle       = "Enable Renovate Approve?"
+	enableRenovateApproveDescription = "Approve Renovate PRs with automerge enabled.\n" +
+		"Requires a separate GitHub app installation."
+	renovateApproveInstallationDescription = "Use the numeric ID from Renovate Approve's installed app settings URL.\n" +
+		"Leave empty to open GitHub setup. Approval must be completed in the browser."
+	renovateApproveInstallationURL = "https://github.com/apps/renovate-approve/installations/new"
 )
 
-func validateRenovateInstallationID(value string) error {
+func validateInstallationID(value string) error {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil
@@ -34,12 +43,25 @@ func validateRenovateInstallationID(value string) error {
 	return nil
 }
 
-func setupRenovate(cfg *config) error {
-	if cfg.renovateInstallationID == "" {
-		return openRenovateSetup()
+func validateRenovateApproveInstallationID(value string, cfg *config) error {
+	if err := validateInstallationID(value); err != nil {
+		return err
+	}
+	value = strings.TrimSpace(value)
+	renovateID := strings.TrimSpace(cfg.renovateInstallationID)
+	if cfg.enableRenovate && value != "" && renovateID != "" &&
+		strings.TrimLeft(value, "0") == strings.TrimLeft(renovateID, "0") {
+		return errors.New("the Renovate and Renovate Approve installation IDs must differ")
+	}
+	return nil
+}
+
+func setupRenovateApp(cfg *config, appName, installationID, installationURL string) error {
+	if installationID == "" {
+		return openRenovateAppSetup(appName, installationURL)
 	}
 	if _, err := findExecutable("gh"); err != nil {
-		return fmt.Errorf("GitHub CLI (gh) is required to enable Renovate: %w", err)
+		return fmt.Errorf("GitHub CLI (gh) is required to enable %s: %w", appName, err)
 	}
 
 	repoName := cfg.accountName + "/" + cfg.repoName
@@ -51,34 +73,35 @@ func setupRenovate(cfg *config) error {
 		return fmt.Errorf("read repository %s: %w", repoName, err)
 	}
 	if repo.ID <= 0 || !repo.Permissions.Admin {
-		return fmt.Errorf("repository admin access is required to enable Renovate for %s", repoName)
+		return fmt.Errorf("repository admin access is required to enable %s for %s", appName, repoName)
 	}
-	endpoint := fmt.Sprintf("user/installations/%s/repositories/%d", cfg.renovateInstallationID, repo.ID)
+	endpoint := fmt.Sprintf("user/installations/%s/repositories/%d", installationID, repo.ID)
 	if err := githubAPI(nil, "", endpoint, "--method", "PUT"); err != nil {
-		return fmt.Errorf("add %s to Renovate installation %s: %w; check the installation ID and token permissions, "+
-			"or complete setup at %s", repoName, cfg.renovateInstallationID, err, renovateInstallationURL)
+		return fmt.Errorf("add %s to %s installation %s: %w; check the installation ID and token permissions, "+
+			"or complete setup at %s", repoName, appName, installationID, err, installationURL)
 	}
-	fmt.Printf("  Enabled Renovate for %s\n", repoName)
+	fmt.Printf("  Enabled %s for %s\n", appName, repoName)
 	return nil
 }
 
-func openRenovateSetup() error {
-	fmt.Printf("  Renovate setup needs your approval in GitHub: %s\n", renovateInstallationURL)
+func openRenovateAppSetup(appName, installationURL string) error {
+	fmt.Printf("  %s setup needs your approval in GitHub: %s\n", appName, installationURL)
 	command := "xdg-open"
-	args := []string{renovateInstallationURL}
+	args := []string{installationURL}
 	switch runtime.GOOS {
 	case "darwin":
 		command = "open"
 	case "windows":
 		command = "rundll32"
-		args = []string{"url.dll,FileProtocolHandler", renovateInstallationURL}
+		args = []string{"url.dll,FileProtocolHandler", installationURL}
 	}
+	//nolint:gosec // G204: callers supply fixed app URLs and platform-specific opener arguments.
 	cmd := exec.CommandContext(context.Background(), command, args...)
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("open Renovate setup at %s: %w", renovateInstallationURL, err)
+		return fmt.Errorf("open %s setup at %s: %w", appName, installationURL, err)
 	}
 	done := make(chan error, 1)
 	go func() {
@@ -89,14 +112,15 @@ func openRenovateSetup() error {
 	case err := <-done:
 		if err != nil {
 			return fmt.Errorf(
-				"open Renovate setup at %s: %w: %s",
-				renovateInstallationURL,
+				"open %s setup at %s: %w: %s",
+				appName,
+				installationURL,
 				err,
 				strings.TrimSpace(output.String()),
 			)
 		}
 	case <-time.After(time.Second):
 	}
-	fmt.Println("  Complete Renovate installation and grant access to this repository in the browser.")
+	fmt.Printf("  Complete %s installation and grant access to this repository in the browser.\n", appName)
 	return nil
 }
