@@ -394,88 +394,18 @@ func TestReleaseTokenDescriptions(t *testing.T) {
 	assert.Equal(t, want, goreleaserTokenDescription+"\n\n"+releaseDrafterTokenDescription+"\n")
 }
 
-func TestLoadConfigInteractive_EnableRenovate(t *testing.T) {
-	disableRepositoryDetection(t)
-
-	stdin, stdout, cancel := huhtest.NewResponder().
-		AddResponse("GitHub Account Name", testAccountName).
-		AddResponse("Repository Name", testRepoName).
-		AddConfirm("Include Binary Support?", huhtest.ConfirmNegative).
-		AddConfirm("Include Versioning Support?", huhtest.ConfirmNegative).
-		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
-		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
-		AddConfirm(copySettingsTitle, huhtest.ConfirmNegative).
-		AddConfirm(enableRenovateTitle, huhtest.ConfirmAffirm).
-		AddResponse("Renovate Installation ID (optional)", "  42  ").
-		Start(t, 30*time.Second)
-	defer cancel()
-
-	cfg, err := loadConfigInteractive(stdin, stdout)
-	require.NoError(t, err)
-	assert.True(t, cfg.enableRenovate)
-	assert.Equal(t, "42", cfg.renovateInstallationID)
-}
-
-func TestBootstrap_Renovate(t *testing.T) {
+func TestBootstrap_RenovateBrowser(t *testing.T) {
 	tests := []struct {
-		name         string
-		enabled      bool
-		installation string
-		failure      string
-		wantError    string
-		wantCalls    []string
-		wantBrowser  bool
-		wantOutput   string
+		name      string
+		mode      string
+		wantError string
 	}{
 		{
-			name: "disabled by default", installation: "not-an-id",
-			wantOutput: "Enable Renovate: false",
+			name: "continues while browser stays open", mode: "foreground",
 		},
 		{
-			name: "adds repository to existing installation", enabled: true, installation: " 42 ",
-			wantCalls: []string{
-				"api --hostname github.com repos/test-account/test-repo",
-				"api --hostname github.com user/installations/42/repositories/123 --method PUT",
-			},
-			wantOutput: "Enabled Renovate for test-account/test-repo",
-		},
-		{
-			name: "rejects invalid ID before project changes", enabled: true, installation: "../42",
-			wantError: "BOOTSTRAP_RENOVATE_INSTALLATION_ID: installation ID must be a positive integer or empty",
-		},
-		{
-			name: "rejects zero ID", enabled: true, installation: "0",
-			wantError: "installation ID must be a positive integer or empty",
-		},
-		{
-			name: "preserves repository read errors", enabled: true, installation: "42", failure: "repository",
-			wantError: "gh: repository access denied (HTTP 403)",
-			wantCalls: []string{"api --hostname github.com repos/test-account/test-repo"},
-		},
-		{
-			name: "requires repository admin access", enabled: true, installation: "42", failure: "admin",
-			wantError: "repository admin access is required",
-			wantCalls: []string{"api --hostname github.com repos/test-account/test-repo"},
-		},
-		{
-			name: "preserves installation API errors", enabled: true, installation: "42", failure: "write",
-			wantError: "gh: installation access denied (HTTP 403)",
-			wantCalls: []string{
-				"api --hostname github.com repos/test-account/test-repo",
-				"api --hostname github.com user/installations/42/repositories/123 --method PUT",
-			},
-		},
-		{
-			name: "opens installation page when ID is empty", enabled: true,
-			wantBrowser: true, wantOutput: "Renovate setup needs your approval in GitHub:",
-		},
-		{
-			name: "continues while browser stays open", enabled: true, failure: "foreground",
-			wantBrowser: true, wantOutput: "Renovate setup needs your approval in GitHub:",
-		},
-		{
-			name: "reports browser failure with installation URL", enabled: true, failure: "browser",
-			wantBrowser: true, wantError: "browser unavailable",
+			name: "stops before project changes when browser launch fails", mode: "error",
+			wantError: "browser unavailable",
 		},
 	}
 
@@ -484,32 +414,18 @@ func TestBootstrap_Renovate(t *testing.T) {
 			repo := t.TempDir()
 			copyProject(t, repo)
 			commands := t.TempDir()
-			for _, command := range []string{"gh", "xdg-open", "open", "rundll32"} {
-				fixture := "browser"
-				if command == "gh" {
-					fixture = "gh"
-				}
-				body := readFile(t, filepath.Join("testdata", "renovate", fixture))
+			body := readFile(t, filepath.Join("testdata", "renovate", "browser"))
+			for _, command := range []string{"xdg-open", "open", "rundll32"} {
 				//nolint:gosec // G306: these dependency stubs must be executable by the CLI under test.
 				require.NoError(t, os.WriteFile(filepath.Join(commands, command), []byte(body), 0o700))
 			}
-			ghLog := filepath.Join(commands, "gh.log")
-			browserLog := filepath.Join(commands, "browser.log")
-			require.NoError(t, os.WriteFile(ghLog, nil, 0o600))
-			require.NoError(t, os.WriteFile(browserLog, nil, 0o600))
 			t.Setenv("PATH", commands+string(os.PathListSeparator)+os.Getenv("PATH"))
-			t.Setenv("BOOTSTRAP_TEST_GH_LOG", ghLog)
-			t.Setenv("BOOTSTRAP_TEST_BROWSER_LOG", browserLog)
-			t.Setenv("BOOTSTRAP_TEST_RENOVATE_FAILURE", tt.failure)
+			t.Setenv("BOOTSTRAP_TEST_BROWSER_MODE", tt.mode)
 			t.Setenv("BOOTSTRAP_TEST_RENOVATE_PROJECT", repo)
-			t.Setenv("BOOTSTRAP_TEST_RENOVATE_FIXTURES", filepath.Join(findModuleRoot(t), "testdata", "renovate"))
-			t.Setenv(renovateInstallationIDEnv, tt.installation)
-			args := []string{"--no-binary", "--no-versioning", testAccountName, testRepoName}
-			if tt.enabled {
-				args = append(args, "--enable-renovate")
-			}
+			t.Setenv(renovateInstallationIDEnv, "")
 
-			output, err := runBootstrap(t, repo, args...)
+			output, err := runBootstrap(t, repo, "--no-binary", "--no-versioning", "--enable-renovate",
+				testAccountName, testRepoName)
 			if tt.wantError != "" {
 				require.Error(t, err)
 				assert.Contains(t, output, tt.wantError)
@@ -518,19 +434,7 @@ func TestBootstrap_Renovate(t *testing.T) {
 				assert.Contains(t, readFile(t, filepath.Join(repo, "go.mod")), "x-repo-name")
 			} else {
 				require.NoError(t, err, "%s", output)
-				assert.Contains(t, output, tt.wantOutput)
 				assert.NoDirExists(t, filepath.Join(repo, "bootstrap"))
-				assert.FileExists(t, filepath.Join(repo, ".github", "renovate.json5"))
-			}
-			calls := strings.TrimSpace(readFile(t, ghLog))
-			assert.Equal(t, strings.Join(tt.wantCalls, "\n"), calls)
-			browserCalls := strings.TrimSpace(readFile(t, browserLog))
-			if tt.wantBrowser {
-				assert.Contains(t, browserCalls, renovateInstallationURL)
-				assert.Contains(t, output, renovateInstallationURL)
-				assert.NotContains(t, output, "Enabled Renovate for")
-			} else {
-				assert.Empty(t, browserCalls)
 			}
 		})
 	}

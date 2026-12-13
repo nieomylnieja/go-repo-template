@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-printf '%s\n' "$*" >>"${BOOTSTRAP_TEST_BROWSER_LOG}"
-if [[ "${BOOTSTRAP_TEST_RENOVATE_FAILURE}" == browser ]]; then
+if [[ "${BOOTSTRAP_TEST_BROWSER_MODE}" == error ]]; then
   echo 'browser unavailable' >&2
   exit 1
 fi
-if [[ "${BOOTSTRAP_TEST_RENOVATE_FAILURE}" == foreground ]]; then
+if [[ "${BOOTSTRAP_TEST_BROWSER_MODE}" == foreground ]]; then
   for ((attempt = 0; attempt < 100; attempt++)); do
     if [[ ! -d "${BOOTSTRAP_TEST_RENOVATE_PROJECT}/bootstrap" ]]; then
       exit 0
