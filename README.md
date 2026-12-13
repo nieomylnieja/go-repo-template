@@ -35,6 +35,10 @@ The CLI will guide you through an interactive form to configure your new project
 - **Copy GitHub Repository Settings?** Defaults to No. Choose Yes to copy
   repository defaults, labels, topics, and Actions policies from the template.
   If you reset history, bootstrap applies these settings after the push.
+- **Enable Renovate?** Defaults to No. Choose Yes to add this repository to an
+  existing Renovate installation or open GitHub to install the app.
+- **Enable Renovate Approve?** Defaults to No. Choose Yes to add this repository
+  to the separate app that approves Renovate PRs with automerge enabled.
 
 ### GitHub repository protections
 
@@ -227,9 +231,43 @@ The configuration is located in [.github/renovate.json5](./.github/renovate.json
 
 To enable Renovate for your repository:
 
-1. Install the [Renovate GitHub App](https://github.com/apps/renovate).
-2. Grant it access to your repository.
-3. Renovate will automatically start monitoring your dependencies.
+1. Choose **Enable Renovate?** during bootstrap.
+2. Enter the installation ID from the installed Renovate app's settings URL.
+   Leave it empty to open the [installation page](https://github.com/apps/renovate/installations/new).
+3. If the browser opens, complete installation and grant access to your repository.
+
+API setup requires `gh` authentication with repository admin access and a token
+authorized to [add repositories to an app installation](https://docs.github.com/en/rest/apps/installations#add-a-repository-to-an-app-installation).
+Use the ID for Renovate installed on the account that owns the repository.
+GitHub does not let a standard `gh` login list personal app installations.
+API errors stop bootstrap before it changes project files.
+Opening the browser leaves Renovate setup pending until you approve access.
+If Renovate already has access to all repositories, skip this step.
+
+For setup through the environment, set `BOOTSTRAP_ENABLE_RENOVATE=true` along
+with `BOOTSTRAP_ACCOUNT` and `BOOTSTRAP_REPO`. Set
+`BOOTSTRAP_RENOVATE_INSTALLATION_ID` to use an existing installation.
+If the installation ID is empty, bootstrap opens the installation page.
+
+### Renovate Approve
+
+[Renovate Approve](https://github.com/apps/renovate-approve) submits approving
+reviews for Renovate PRs with automerge enabled. It requires its own app
+installation and repository access.
+
+Choose **Enable Renovate Approve?** during bootstrap. Enter the installation ID
+from the installed Renovate Approve app's settings URL, or leave it empty to
+open its [installation page](https://github.com/apps/renovate-approve/installations/new).
+If the browser opens, complete installation and grant repository access.
+The same API permissions and error handling described above apply to this app.
+You can enable it independently when Renovate already has repository access.
+
+For setup through the environment, set `BOOTSTRAP_ENABLE_RENOVATE_APPROVE=true`
+with `BOOTSTRAP_ACCOUNT` and `BOOTSTRAP_REPO`. Set
+`BOOTSTRAP_RENOVATE_APPROVE_INSTALLATION_ID` to use an existing installation.
+This ID is separate from `BOOTSTRAP_RENOVATE_INSTALLATION_ID`.
+If the installation ID is empty, bootstrap opens Renovate Approve's
+installation page.
 
 ## Gitsync
 

@@ -315,6 +315,7 @@ func TestLoadConfigInteractive_BothEnabled(t *testing.T) {
 	assert.False(t, cfg.resetHistory)
 	assert.False(t, cfg.copyProtections)
 	assert.False(t, cfg.copySettings)
+	assert.False(t, cfg.enableRenovate)
 }
 
 func TestLoadConfigInteractive_BinaryDisabled(t *testing.T) {
@@ -350,6 +351,8 @@ func TestLoadConfigInteractive_WhitespaceTrimmed(t *testing.T) {
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
 		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
 		AddConfirm(copySettingsTitle, huhtest.ConfirmNegative).
+		AddConfirm(enableRenovateTitle, huhtest.ConfirmNegative).
+		AddConfirm(enableRenovateApproveTitle, huhtest.ConfirmNegative).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -373,6 +376,8 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmAffirm).
 		AddConfirm(copyProtectionsTitle, huhtest.ConfirmAffirm).
 		AddConfirm(copySettingsTitle, huhtest.ConfirmAffirm).
+		AddConfirm(enableRenovateTitle, huhtest.ConfirmNegative).
+		AddConfirm(enableRenovateApproveTitle, huhtest.ConfirmNegative).
 		Start(t, 30*time.Second)
 	defer cancel()
 
@@ -389,6 +394,61 @@ func TestLoadConfigInteractive_SetupSecrets(t *testing.T) {
 func TestReleaseTokenDescriptions(t *testing.T) {
 	want := readFile(t, "testdata/expected-release-token-descriptions")
 	assert.Equal(t, want, goreleaserTokenDescription+"\n\n"+releaseDrafterTokenDescription+"\n")
+}
+
+func TestBootstrap_RenovateBrowser(t *testing.T) {
+	tests := []struct {
+		name      string
+		mode      string
+		flag      string
+		wantError string
+	}{
+		{
+			name: "continues while browser stays open", mode: "foreground",
+			flag: "--enable-renovate",
+		},
+		{
+			name: "stops before project changes when browser launch fails", mode: "error",
+			flag:      "--enable-renovate",
+			wantError: "browser unavailable",
+		},
+		{
+			name: "Approve alone stops before project changes when browser launch fails", mode: "error",
+			flag:      "--enable-renovate-approve",
+			wantError: "browser unavailable",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := t.TempDir()
+			copyProject(t, repo)
+			commands := t.TempDir()
+			body := readFile(t, filepath.Join("testdata", "renovate", "browser"))
+			for _, command := range []string{"xdg-open", "open", "rundll32"} {
+				//nolint:gosec // G306: these dependency stubs must be executable by the CLI under test.
+				require.NoError(t, os.WriteFile(filepath.Join(commands, command), []byte(body), 0o700))
+			}
+			t.Setenv("PATH", commands+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("BOOTSTRAP_TEST_BROWSER_MODE", tt.mode)
+			t.Setenv("BOOTSTRAP_TEST_RENOVATE_PROJECT", repo)
+			t.Setenv(renovateInstallationIDEnv, "")
+			t.Setenv(renovateApproveInstallationIDEnv, "")
+
+			output, err := runBootstrap(t, repo, "--no-binary", "--no-versioning", tt.flag,
+				testAccountName, testRepoName)
+			if tt.wantError != "" {
+				require.Error(t, err)
+				assert.Contains(t, output, tt.wantError)
+				assert.NotContains(t, output, "Bootstrap complete!")
+				assert.FileExists(t, filepath.Join(repo, "bootstrap", "main.go"))
+				assert.Contains(t, readFile(t, filepath.Join(repo, "go.mod")), "x-repo-name")
+			} else {
+				require.NoError(t, err, "%s", output)
+				assert.NoDirExists(t, filepath.Join(repo, "bootstrap"))
+			}
+		})
+	}
 }
 
 func TestReleaseSecretsDescription(t *testing.T) {
@@ -1007,6 +1067,8 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 	repoName := ""
 	noBinary := "false"
 	noVersioning := "false"
+	enableRenovate := "false"
+	enableRenovateApprove := "false"
 
 	for _, arg := range args {
 		switch arg {
@@ -1014,6 +1076,10 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 			noBinary = "true"
 		case "--no-versioning":
 			noVersioning = "true"
+		case "--enable-renovate":
+			enableRenovate = "true"
+		case "--enable-renovate-approve":
+			enableRenovateApprove = "true"
 		default:
 			if accountName == "" {
 				accountName = arg
@@ -1037,6 +1103,8 @@ func runBootstrap(t *testing.T, tmpDir string, args ...string) (string, error) {
 		"BOOTSTRAP_NO_VERSIONING="+noVersioning,
 		copyProtectionsEnv+"=",
 		copySettingsEnv+"=",
+		enableRenovateEnv+"="+enableRenovate,
+		enableRenovateApproveEnv+"="+enableRenovateApprove,
 	)
 
 	output, err = cmd.CombinedOutput()
@@ -1077,6 +1145,8 @@ func runLoadConfigInteractive(t *testing.T, includeBinary, includeVersion bool) 
 		AddConfirm(resetHistoryTitle, huhtest.ConfirmNegative).
 		AddConfirm(copyProtectionsTitle, huhtest.ConfirmNegative).
 		AddConfirm(copySettingsTitle, huhtest.ConfirmNegative).
+		AddConfirm(enableRenovateTitle, huhtest.ConfirmNegative).
+		AddConfirm(enableRenovateApproveTitle, huhtest.ConfirmNegative).
 		Start(t, 30*time.Second)
 	defer cancel()
 
