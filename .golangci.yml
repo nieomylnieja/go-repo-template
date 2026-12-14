@@ -26,11 +26,9 @@ linters:
     - gocritic
     - gocyclo
     - godoclint
-    - goheader
     - goprintffuncname
     - gosec
     - govet
-    - importas
     - ineffassign
     - lll
     - makezero
@@ -83,8 +81,6 @@ linters:
       require-explanation: true
       require-specific: true
     revive:
-      enable-default-rules: false
-      enable-all-rules: false
       rules:
         - name: blank-imports
         - name: context-as-argument
@@ -122,9 +118,6 @@ linters:
           - tparallel
         # Preserve cleanup checks while tests choose their own parallelism.
         text: should call t\.Parallel
-      - linters:
-          - revive
-        text: "error-strings: error strings should not be capitalized or end with punctuation or a newline"
       - linters:
           - gosec
         text: "G204:"
