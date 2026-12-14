@@ -20,6 +20,7 @@ linters:
     - errorlint
     - errname
     - exhaustive
+    - funcorder
     - gochecknoinits
     - gocognit
     - gocritic
@@ -56,9 +57,14 @@ linters:
     - usetesting
     - wastedassign
     - whitespace
+    - wsl_v5
   settings:
     exhaustive:
       default-signifies-exhaustive: true
+    funcorder:
+      constructor: false
+      struct-method: false
+      function: true
     gocognit:
       min-complexity: 30
     gocritic:
@@ -66,6 +72,9 @@ linters:
         - singleCaseSwitch
       enabled-tags:
         - opinionated
+    godoclint:
+      enable:
+        - require-stdlib-doclink
     lll:
       line-length: 120
     misspell:
@@ -90,11 +99,29 @@ linters:
         - name: package-comments
         - name: redundant-test-main-exit
         - name: unnecessary-if
+    testifylint:
+      enable:
+        - suite-thelper
+    usetesting:
+      os-temp-dir: true
+      context-background: true
+      context-todo: true
+    wsl_v5:
+      default: none
+      enable:
+        - err
   exclusions:
     generated: strict
     paths:
       - node_modules
     rules:
+      - linters:
+          - funcorder
+        path-except: _test\.go$
+      - linters:
+          - tparallel
+        # Preserve cleanup checks while tests choose their own parallelism.
+        text: should call t\.Parallel
       - linters:
           - revive
         text: "error-strings: error strings should not be capitalized or end with punctuation or a newline"
@@ -120,7 +147,10 @@ formatters:
       local-prefixes:
         - github.com/x-github-account-name/x-repo-name
     gofumpt:
-      extra-rules: true
+      extra:
+        group-params: true
+        clothe-returns: true
+        balance-calls: true
     golines:
       max-len: 120
       shorten-comments: true
