@@ -17,6 +17,8 @@ import (
 )
 
 const (
+	templateCmdDir = "cmd/x-repo-name"
+
 	goreleaserSecretName     = "GORELEASER_TOKEN"
 	releaseDrafterSecretName = "RELEASE_DRAFTER_TOKEN"
 
@@ -560,14 +562,40 @@ func runExternalCommand(stdin, name string, args ...string) ([]byte, error) {
 func removeBinarySupport() error {
 	fmt.Println("  Removing binary support files...")
 
+	root, err := os.OpenRoot(".")
+	if err != nil {
+		return fmt.Errorf("open project root: %w", err)
+	}
+	defer func() {
+		// The directory handle has no pending writes.
+		_ = root.Close()
+	}()
+
 	filesToRemove := []string{
+		templateCmdDir + "/main.go",
 		".goreleaser.yml",
 		".github/workflows/release.yml",
 	}
 
 	for _, file := range filesToRemove {
-		if err := os.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := root.Remove(file); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("failed to remove %s: %w", file, err)
+		}
+	}
+
+	for _, dir := range []string{templateCmdDir, "cmd"} {
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read %s: %w", dir, err)
+		}
+		if len(entries) != 0 {
+			break
+		}
+		if err := root.Remove(dir); err != nil {
+			return fmt.Errorf("failed to remove %s: %w", dir, err)
 		}
 	}
 
@@ -787,9 +815,7 @@ func removeReleaseNotesCheckJob(content string) (string, bool) {
 }
 
 func renameCmd(repoName string, stage bool) error {
-	// oldPath is hardcoded to match the template's placeholder directory.
-	// This must be kept in sync with the template structure.
-	oldPath := "cmd/x-repo-name"
+	oldPath := templateCmdDir
 	newPath := filepath.Join("cmd", repoName)
 
 	_, err := os.Stat(oldPath)
