@@ -184,12 +184,20 @@ func TestBootstrap_NoBinaryFlag(t *testing.T) {
 		expectedJustfile := getExpectedJustfile(t, false)
 		assert.Equal(t, expectedJustfile, actualJustfile, "justfile content differs from expected")
 	})
-	t.Run("does not rename cmd directory", func(t *testing.T) {
-		oldPath := filepath.Join(tmpDir, "cmd", "x-repo-name")
-		newPath := filepath.Join(tmpDir, "cmd", testRepoName)
+	t.Run("removes cmd directory", func(t *testing.T) {
+		assert.NoDirExists(t, filepath.Join(tmpDir, "cmd"))
+	})
+	t.Run("preserves other commands", func(t *testing.T) {
+		repoDir := t.TempDir()
+		copyProject(t, repoDir)
+		otherCmd := filepath.Join(repoDir, "cmd", "other", "main.go")
+		require.NoError(t, os.Mkdir(filepath.Dir(otherCmd), 0o700))
+		require.NoError(t, os.WriteFile(otherCmd, []byte("package main\n"), 0o600))
 
-		assert.NoDirExists(t, newPath)
-		assert.DirExists(t, oldPath)
+		output, err := runBootstrap(t, repoDir, "--no-binary", testAccountName, testRepoName)
+		require.NoError(t, err, "Bootstrap failed. Output: %s", output)
+		assert.NoDirExists(t, filepath.Join(repoDir, "cmd", "x-repo-name"))
+		assert.FileExists(t, otherCmd)
 	})
 	t.Run("still replaces placeholders", func(t *testing.T) {
 		goMod := readFile(t, filepath.Join(tmpDir, "go.mod"))
@@ -240,6 +248,7 @@ func TestBootstrap_BothFlags(t *testing.T) {
 	require.NoError(t, err, "Bootstrap failed. Output: %s", output)
 
 	t.Run("removes binary-related files", func(t *testing.T) {
+		assert.NoDirExists(t, filepath.Join(tmpDir, "cmd"))
 		assert.NoFileExists(t, filepath.Join(tmpDir, ".goreleaser.yml"))
 	})
 	t.Run("removes versioning-related files", func(t *testing.T) {
