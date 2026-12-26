@@ -3,7 +3,7 @@
   "packages": [
     "gotools@0.53.0",
     "just@1.59.0",
-    "go@1.27.4",
+    "go@1.27.5",
     "markdownlint-cli@0.50.1",
     "cspell@10.7.0",
     "golangci-lint@2.16.0"
